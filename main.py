@@ -85,7 +85,6 @@ def check_exits(price):
         log(f"TAKE-PROFIT @ ${price:,.2f} | PnL ${pnl:+.2f}")
         log(f"Balance: ${balance:.2f}")
         position = None
-
 def trade(signal, price):
     global balance, position
     if signal == "BUY" and not position:
@@ -115,9 +114,25 @@ while True:
         trade(signal, price)
     except Exception as e:
         log(f"Error: {e}")
-    time.sleep(CONFIG["loop_sec"])import time, datetime, urllib.request, json
+    time.sleep(CONFIG["loop_sec"])
+    time.sleep(CONFIG["loop_sec"])
+
+import json
 import numpy as np
 
+CONFIG = {
+    "pair": "BTCUSDT",
+    "interval": "15m",
+    "ema_fast": 9,
+    "ema_slow": 21,
+    "rsi_period": 14,
+    "rsi_buy": 35,
+    "rsi_sell": 65,
+    "risk_pct": 1.0,
+    "sl_pct": 1.5,
+    "rr_ratio": 2.0,
+    "loop_sec": 60,
+}
 CONFIG = {
     "pair": "BTCUSDT",
     "interval": "15m",
@@ -232,4 +247,4 @@ while True:
         trade(signal, price)
     except Exception as e:
         log(f"Error: {e}")
-    time.sleep(CONFIG["loop_sec"])    
+    time.sleep(CONFIG["loop_sec"])      
