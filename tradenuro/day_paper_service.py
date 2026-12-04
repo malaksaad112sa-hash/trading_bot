@@ -1,4 +1,4 @@
-"""Continuous live-market-data paper trader. Public Binance endpoints only; never submits orders."""
+"""Continuous live-market-data paper trader. Public endpoints only; never submits orders."""
 import json
 import os
 import signal
