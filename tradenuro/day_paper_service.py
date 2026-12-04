@@ -22,7 +22,10 @@ POLL_SECONDS = max(10, int(os.getenv("TRADENURO_POLL_SECONDS", "20")))
 STATE_PATH = Path(os.getenv("TRADENURO_DAY_STATE_PATH", "tradenuro_day_paper_state.json"))
 HEALTH_PATH = Path(os.getenv("TRADENURO_HEALTH_PATH", "tradenuro_health.json"))
 KILL_PATH = Path(os.getenv("TRADENURO_KILL_SWITCH_PATH", "tradenuro_paper_kill_switch.json"))
-BASE_URL = "https://api.binance.com"
+DATA_PROVIDER = os.getenv("TRADENURO_DATA_PROVIDER", "binance").strip().lower()
+if DATA_PROVIDER not in {"binance", "kraken"}:
+    raise ValueError("TRADENURO_DATA_PROVIDER must be binance or kraken")
+BASE_URL = "https://api.kraken.com" if DATA_PROVIDER == "kraken" else "https://api.binance.com"
 
 def utc_day(timestamp_ms):
     return datetime.fromtimestamp(timestamp_ms / 1000, timezone.utc).date().isoformat()
@@ -34,15 +37,36 @@ def _request_json(path):
 
 def fetch_closed_candles(symbol=SYMBOL, interval="5m", limit=300, now_ms=None):
     """Fetch public OHLCV and discard any candle that has not closed."""
-    raw = _request_json(f"/api/v3/klines?symbol={symbol}&interval={interval}&limit={limit}")
     now_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
     interval_ms = {"5m": 300_000, "15m": 900_000, "1h": 3_600_000}[interval]
+    if DATA_PROVIDER == "kraken":
+        kraken_interval = {"5m": 5, "15m": 15, "1h": 60}[interval]
+        payload = _request_json(f"/0/public/OHLC?pair=XBTUSDT&interval={kraken_interval}")
+        if payload.get("error"):
+            raise RuntimeError(f"Kraken OHLC error: {payload['error']}")
+        result = payload["result"]
+        pair_key = next(key for key in result if key != "last")
+        rows = result[pair_key]
+        return [[int(float(r[0]) * 1000), float(r[1]), float(r[2]),
+                 float(r[3]), float(r[4]), float(r[6])]
+                for r in rows
+                if int(float(r[0]) * 1000) + interval_ms <= now_ms]
+
+    raw = _request_json(f"/api/v3/klines?symbol={symbol}&interval={interval}&limit={limit}")
     return [[int(r[0]), float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[5])]
             for r in raw if int(r[0]) + interval_ms <= now_ms]
 
 def fetch_mark_price(symbol=SYMBOL):
-    payload = _request_json(f"/api/v3/ticker/price?symbol={symbol}")
-    price = float(payload["price"])
+    if DATA_PROVIDER == "kraken":
+        payload = _request_json("/0/public/Ticker?pair=XBTUSDT")
+        if payload.get("error"):
+            raise RuntimeError(f"Kraken ticker error: {payload['error']}")
+        result = payload["result"]
+        pair_key = next(iter(result))
+        price = float(result[pair_key]["c"][0])
+    else:
+        payload = _request_json(f"/api/v3/ticker/price?symbol={symbol}")
+        price = float(payload["price"])
     if price <= 0:
         raise ValueError("Exchange returned a non-positive mark price")
     return price
