@@ -1,0 +1,10 @@
+FROM python:3.12-slim
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+WORKDIR /app
+COPY . .
+RUN useradd --create-home --uid 10001 tradenuro && mkdir -p /data && chown -R tradenuro:tradenuro /app /data
+USER tradenuro
+ENV TRADENURO_DAY_STATE_PATH=/data/day_paper_state.json
+ENV TRADENURO_HEALTH_PATH=/data/health.json
+ENV TRADENURO_KILL_SWITCH_PATH=/data/KILL_SWITCH
+CMD ["python", "-m", "tradenuro.day_paper_service"]

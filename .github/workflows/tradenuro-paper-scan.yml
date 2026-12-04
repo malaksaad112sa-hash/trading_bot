@@ -1,0 +1,69 @@
+name: TradeNuro scheduled paper scans
+
+on:
+  workflow_dispatch:
+  schedule:
+    # GitHub scheduled workflows run no more often than every 5 minutes.
+    - cron: "*/5 * * * *"
+  push:
+    branches:
+      - "foundation/testnet-first"
+    paths:
+      - "tradenuro/**"
+      - "tests/**"
+      - ".github/workflows/tradenuro-paper-scan.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tradenuro-paper-scan
+  cancel-in-progress: false
+
+jobs:
+  paper-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Check out TradeNuro
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Restore paper account state
+        uses: actions/cache/restore@v4
+        with:
+          path: tradenuro-paper-data
+          key: tradenuro-paper-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            tradenuro-paper-state-
+      - name: Run safety tests
+        run: python -m unittest discover -s tests -v
+      - name: Run one live-data paper scan
+        env:
+          TRADENURO_SYMBOL: BTCUSDT
+          TRADENURO_DATA_PROVIDER: kraken
+          TRADENURO_STARTING_CASH: "100"
+          TRADENURO_DAY_STATE_PATH: tradenuro-paper-data/day_paper_state.json
+          TRADENURO_HEALTH_PATH: tradenuro-paper-data/health.json
+          TRADENURO_KILL_SWITCH_PATH: tradenuro-paper-data/KILL_SWITCH
+        run: |
+          mkdir -p tradenuro-paper-data
+          python -c "from tradenuro.day_paper_service import run_once; run_once()"
+      - name: Save paper account state for the next run
+        if: always() && hashFiles('tradenuro-paper-data/day_paper_state.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: tradenuro-paper-data
+          key: tradenuro-paper-state-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Archive state and health report
+        if: always() && hashFiles('tradenuro-paper-data/**') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: tradenuro-paper-scan-${{ github.run_id }}
+          path: tradenuro-paper-data/
+          retention-days: 30
+          if-no-files-found: warn

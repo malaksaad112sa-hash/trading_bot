@@ -1,0 +1,35 @@
+name: TradeNuro historical research
+
+on:
+  push:
+    branches: ["foundation/testnet-first"]
+    paths:
+      - "tradenuro/**"
+      - ".github/workflows/tradenuro-backtest.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  historical-backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run 1-year BTCUSDT hourly backtest
+        run: python -m tradenuro.backtest --symbol BTCUSDT --interval 1h --days 365 --cash 100 --output tradenuro_backtest_1h_365d.json
+      - name: Run 90-day BTCUSDT 15-minute stress backtest
+        run: python -m tradenuro.backtest --symbol BTCUSDT --interval 15m --days 90 --cash 100 --output tradenuro_backtest_15m_90d.json
+      - name: Preserve research reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: tradenuro-historical-reports
+          path: |
+            tradenuro_backtest_1h_365d.json
+            tradenuro_backtest_15m_90d.json
+          if-no-files-found: error
+          retention-days: 30
