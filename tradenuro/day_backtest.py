@@ -53,7 +53,7 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
                      trade_start_at_ms=None):
     """Evaluate after each closed 5m candle; execute at the next 5m open.
 
-    A trade is never carried over UTC midnight. The test window may use older
+    A trade is never carried over Pakistan-local midnight. The test window may use older
     candles for indicator warm-up via trade_start_at_ms; those candles are not traded.
     """
     if starting_cash <= 0:
@@ -66,7 +66,7 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
 
     cash, position = float(starting_cash), None
     day_key, day_start_equity, locked = None, float(starting_cash), False
-    trades, equity_curve, entries = [], [], 0
+    trades, equity_curve, entries, entry_signal_times = [], [], 0, []
     skipped_warmup = 0
     hourly_ptr = 0
     fifteen_ptr = 0
@@ -205,7 +205,7 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
         "profit_factor": round(gross_win / gross_loss, 3) if gross_loss else ("inf" if gross_win else 0.0),
         "average_trade_usdt": round(sum(trades) / len(trades), 4) if trades else 0.0,
         "fees_and_slippage": "0.10% fee + 0.05% adverse slippage per side",
-        "execution": "signal on closed 5m candle; next 5m open; stop-first; UTC end-of-day liquidation",
+        "execution": "signal on closed 5m candle; next 5m open; stop-first; Pakistan-local end-of-day liquidation",
         "risk": "0.5% equity risk budget; 25% notional cap; 2% daily loss lock",
         "warmup_candles_skipped": skipped_warmup,
         "live_orders": False,
