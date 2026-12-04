@@ -93,6 +93,10 @@ def load_state(path=STATE_PATH):
         raise ValueError("Paper state file is invalid; refusing to reset account state")
     if float(state["cash"]) < 0:
         raise ValueError("Paper state cash cannot be negative")
+    state.setdefault("daily_entry_count", 0)
+    state.setdefault("daily_wins", 0)
+    state.setdefault("daily_losses", 0)
+    state.setdefault("daily_trade_stop", False)
     return state
 
 def save_state(state, path=STATE_PATH):
@@ -121,6 +125,13 @@ def _close_position(state, raw_price, reason):
     state["realized_pnl"] += pnl
     state["trade_count"] += 1
     state["wins" if pnl > 0 else "losses"] += 1
+    if pnl > 0:
+        state["daily_wins"] = int(state.get("daily_wins", 0)) + 1
+        state["daily_trade_stop"] = True
+    else:
+        state["daily_losses"] = int(state.get("daily_losses", 0)) + 1
+        if int(state.get("daily_entry_count", 0)) >= 2:
+            state["daily_trade_stop"] = True
     state["position"] = None
     return {"event": "PAPER_EXIT", "reason": reason, "fill": round(exit_fill, 8),
             "net_pnl": round(pnl, 8), "cash": round(state["cash"], 8)}
@@ -146,6 +157,10 @@ def process_closed_candle(state, hourly, fifteen, five, mark_price,
         state["day"] = day
         state["day_start_equity"] = equity(state, close)
         state["daily_locked"] = False
+        state["daily_entry_count"] = 0
+        state["daily_wins"] = 0
+        state["daily_losses"] = 0
+        state["daily_trade_stop"] = False
     elif state.get("day") is None:
         state["day"] = day
         state["day_start_equity"] = equity(state, close)
@@ -189,6 +204,7 @@ def process_closed_candle(state, hourly, fifteen, five, mark_price,
             if qty > 0 and entry_cost <= state["cash"]:
                 state["cash"] -= entry_cost
                 target = raw_entry + STOP_ATR_MULTIPLE * REWARD_RISK * atr_value
+                state["daily_entry_count"] = int(state.get("daily_entry_count", 0)) + 1
                 state["position"] = {
                     "qty": qty, "entry_fill": entry_fill, "entry_cost": entry_cost,
                     "stop": stop, "target": target, "opened_at": candle_time,
@@ -198,8 +214,11 @@ def process_closed_candle(state, hourly, fifteen, five, mark_price,
                 return {"event": "PAPER_BUY", "fill": round(entry_fill, 8),
                         "qty": round(qty, 8), "stop": round(stop, 8),
                         "target": round(target, 8), "fee": round(entry_fee, 8)}
-    state["last_event"] = "KILL_SWITCH_ENTRIES_DISABLED" if not allow_entries else (
-        "DAILY_LOSS_LOCK" if state["daily_locked"] else "HOLD")
+    if state.get("daily_trade_stop", False) or int(state.get("daily_entry_count", 0)) >= 2:
+        state["last_event"] = "DAILY_TRADE_LIMIT_REACHED"
+    else:
+        state["last_event"] = "KILL_SWITCH_ENTRIES_DISABLED" if not allow_entries else (
+            "DAILY_LOSS_LOCK" if state["daily_locked"] else "HOLD")
     return {"event": state["last_event"]}
 
 def write_health(state, status, error=None, path=HEALTH_PATH):
