@@ -1,4 +1,4 @@
-import os,tempfile,unittest
+import os,tempfile,unittest\nfrom datetime import datetime,timezone
 from unittest.mock import patch
 from tradenuro.adaptive_strategy import atr,evaluate
 from tradenuro.paper_engine import process_candle,equity
@@ -18,7 +18,7 @@ class AdaptivePaperTests(unittest.TestCase):
         self.assertEqual(evaluate(sample_candles(100))["action"],"HOLD")
     def test_paper_engine_never_creates_position_without_setup(self):
         state={"cash":100.0,"position":None,"day":"1970-01-01",
-               "day_start_equity":100.0,"locked":False,"trades":0,"realized_pnl":0.0}
+               "day_start_equity":100.0,"locked":False,"trades":0,"realized_pnl":0.0,"last_candle_time":None}
         with patch("tradenuro.paper_engine.evaluate",return_value={"action":"HOLD","reason":"test"}):
             event=process_candle(state,sample_candles())
         self.assertEqual(event["event"],"HOLD")
