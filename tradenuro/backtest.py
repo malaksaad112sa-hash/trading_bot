@@ -10,7 +10,7 @@ import io
 import json
 import time
 import zipfile
-from datetime import datetime, timedelta, timezone
+from calendar import monthrange\nfrom datetime import datetime, timedelta, timezone
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -44,7 +44,11 @@ def _download_archive_rows(symbol, interval, period, year, month, day=None):
     rows = []
     for row in csv.reader(io.StringIO(raw)):
         if row and row[0].strip().isdigit():
-            rows.append([int(row[0]), float(row[1]), float(row[2]),
+            # Binance Spot archive timestamps switched to microseconds from 2025-01-01.
+            open_time = int(row[0])
+            if open_time > 10**14:
+                open_time //= 1000
+            rows.append([open_time, float(row[1]), float(row[2]),
                          float(row[3]), float(row[4]), float(row[5])])
     return rows
 
@@ -90,8 +94,19 @@ def fetch_history(symbol="BTCUSDT", interval="1h", days=365):
     rows = []
     month_cursor = first
     while month_cursor <= previous_month:
-        rows.extend(_download_archive_rows(symbol, interval, "monthly",
-                                           month_cursor.year, month_cursor.month))
+        try:
+            rows.extend(_download_archive_rows(symbol, interval, "monthly",
+                                               month_cursor.year, month_cursor.month))
+        except HTTPError as exc:
+            if exc.code != 404:
+                raise
+            # Some monthly bundles may be unpublished; recover that month day-by-day.
+            day_cursor = month_cursor
+            last_day = monthrange(month_cursor.year, month_cursor.month)[1]
+            for day_number in range(1, last_day + 1):
+                rows.extend(_download_archive_rows(symbol, interval, "daily",
+                                                   month_cursor.year, month_cursor.month,
+                                                   day_number))
         month_cursor = (month_cursor.replace(day=28) + timedelta(days=4)).replace(day=1)
 
     current_month = now.date().replace(day=1)
