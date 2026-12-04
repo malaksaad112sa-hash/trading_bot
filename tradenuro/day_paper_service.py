@@ -1,0 +1,246 @@
+"""Continuous live-market-data paper trader. Public Binance endpoints only; never submits orders."""
+import json
+import os
+import signal
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.request import Request, urlopen
+
+from .day_strategy import evaluate_day_setup
+
+SYMBOL = os.getenv("TRADENURO_SYMBOL", "BTCUSDT").upper()
+STARTING_CASH = float(os.getenv("TRADENURO_STARTING_CASH", "100"))
+RISK_FRACTION = 0.005
+DAILY_LOSS_LIMIT = 0.02
+MAX_NOTIONAL_FRACTION = 0.25
+FEE_RATE = 0.001
+SLIPPAGE_RATE = 0.0005
+STOP_ATR_MULTIPLE = 2.0
+REWARD_RISK = 2.0
+POLL_SECONDS = max(10, int(os.getenv("TRADENURO_POLL_SECONDS", "20")))
+STATE_PATH = Path(os.getenv("TRADENURO_DAY_STATE_PATH", "tradenuro_day_paper_state.json"))
+HEALTH_PATH = Path(os.getenv("TRADENURO_HEALTH_PATH", "tradenuro_health.json"))
+KILL_PATH = Path(os.getenv("TRADENURO_KILL_SWITCH_PATH", "tradenuro_paper_kill_switch.json"))
+BASE_URL = "https://api.binance.com"
+
+def utc_day(timestamp_ms):
+    return datetime.fromtimestamp(timestamp_ms / 1000, timezone.utc).date().isoformat()
+
+def _request_json(path):
+    request = Request(BASE_URL + path, headers={"User-Agent": "TradeNuroAI-paper/1.0"})
+    with urlopen(request, timeout=15) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+def fetch_closed_candles(symbol=SYMBOL, interval="5m", limit=300, now_ms=None):
+    """Fetch public OHLCV and discard any candle that has not closed."""
+    raw = _request_json(f"/api/v3/klines?symbol={symbol}&interval={interval}&limit={limit}")
+    now_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    interval_ms = {"5m": 300_000, "15m": 900_000, "1h": 3_600_000}[interval]
+    return [[int(r[0]), float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[5])]
+            for r in raw if int(r[0]) + interval_ms <= now_ms]
+
+def fetch_mark_price(symbol=SYMBOL):
+    payload = _request_json(f"/api/v3/ticker/price?symbol={symbol}")
+    price = float(payload["price"])
+    if price <= 0:
+        raise ValueError("Exchange returned a non-positive mark price")
+    return price
+
+def default_state():
+    return {
+        "schema_version": 1, "symbol": SYMBOL, "cash": STARTING_CASH,
+        "position": None, "day": None, "day_start_equity": STARTING_CASH,
+        "daily_locked": False, "realized_pnl": 0.0, "trade_count": 0,
+        "wins": 0, "losses": 0, "last_candle_time": None, "last_event": "STARTED",
+        "updated_at": None
+    }
+
+def load_state(path=STATE_PATH):
+    if not path.exists():
+        return default_state()
+    with path.open("r", encoding="utf-8") as handle:
+        state = json.load(handle)
+    required = {"schema_version", "cash", "position", "day", "day_start_equity",
+                "daily_locked", "realized_pnl", "trade_count", "last_candle_time"}
+    if not required.issubset(state) or state["schema_version"] != 1:
+        raise ValueError("Paper state file is invalid; refusing to reset account state")
+    if float(state["cash"]) < 0:
+        raise ValueError("Paper state cash cannot be negative")
+    return state
+
+def save_state(state, path=STATE_PATH):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix(path.suffix + ".tmp")
+    with temp.open("w", encoding="utf-8") as handle:
+        json.dump(state, handle, indent=2)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temp, path)
+
+def equity(state, mark):
+    position = state.get("position")
+    return float(state["cash"]) + (position["qty"] * mark if position else 0.0)
+
+def kill_switch_active(path=KILL_PATH):
+    return os.getenv("TRADENURO_KILL_SWITCH", "0").strip().lower() in {"1", "true", "yes"} or path.exists()
+
+def _close_position(state, raw_price, reason):
+    position = state["position"]
+    exit_fill = raw_price * (1.0 - SLIPPAGE_RATE)
+    exit_fee = exit_fill * position["qty"] * FEE_RATE
+    proceeds = exit_fill * position["qty"] - exit_fee
+    pnl = proceeds - position["entry_cost"]
+    state["cash"] += proceeds
+    state["realized_pnl"] += pnl
+    state["trade_count"] += 1
+    state["wins" if pnl > 0 else "losses"] += 1
+    state["position"] = None
+    return {"event": "PAPER_EXIT", "reason": reason, "fill": round(exit_fill, 8),
+            "net_pnl": round(pnl, 8), "cash": round(state["cash"], 8)}
+
+def process_closed_candle(state, hourly, fifteen, five, mark_price,
+                          allow_entries=True):
+    """Idempotent closed-5m state transition; simulated fills only."""
+    if not five:
+        raise ValueError("No closed 5m candles available")
+    candle = five[-1]
+    candle_time = int(candle[0])
+    if state.get("last_candle_time") == candle_time:
+        return {"event": "DUPLICATE_CANDLE_IGNORED"}
+    if state.get("last_candle_time") is not None and candle_time < int(state["last_candle_time"]):
+        raise ValueError("Received stale candle older than persisted state")
+    close = float(candle[4])
+    day = utc_day(candle_time)
+
+    # At UTC rollover, close any position at the last available closed-candle mark.
+    if state.get("day") is not None and day != state["day"]:
+        if state.get("position"):
+            _close_position(state, close, "utc_day_end")
+        state["day"] = day
+        state["day_start_equity"] = equity(state, close)
+        state["daily_locked"] = False
+    elif state.get("day") is None:
+        state["day"] = day
+        state["day_start_equity"] = equity(state, close)
+
+    state["last_candle_time"] = candle_time
+    state["updated_at"] = datetime.now(timezone.utc).isoformat()
+    state["last_mark"] = float(mark_price)
+
+    if equity(state, mark_price) <= state["day_start_equity"] * (1.0 - DAILY_LOSS_LIMIT):
+        state["daily_locked"] = True
+
+    position = state.get("position")
+    if position:
+        low, high = float(candle[3]), float(candle[2])
+        stop_hit = low <= position["stop"]
+        target_hit = high >= position["target"]
+        if stop_hit:  # conservative if both are touched in one candle
+            return _close_position(state, min(position["stop"], close), "stop_loss")
+        if target_hit:
+            return _close_position(state, position["target"], "take_profit")
+        decision = evaluate_day_setup(hourly, fifteen, five)
+        if decision.get("action") == "EXIT":
+            return _close_position(state, mark_price, decision.get("reason", "strategy_exit"))
+
+    if state.get("position") is None and allow_entries and not state["daily_locked"]:
+        decision = evaluate_day_setup(hourly, fifteen, five)
+        atr_value = float(decision.get("atr") or 0.0)
+        if decision.get("action") == "BUY" and atr_value > 0:
+            raw_entry = float(mark_price)
+            entry_fill = raw_entry * (1.0 + SLIPPAGE_RATE)
+            stop = raw_entry - STOP_ATR_MULTIPLE * atr_value
+            risk_budget = equity(state, raw_entry) * RISK_FRACTION
+            qty_risk = risk_budget / (raw_entry - stop) if raw_entry > stop else 0.0
+            qty_cap = state["cash"] * MAX_NOTIONAL_FRACTION / entry_fill
+            qty = min(qty_risk, qty_cap)
+            entry_fee = entry_fill * qty * FEE_RATE
+            entry_cost = entry_fill * qty + entry_fee
+            if qty > 0 and entry_cost <= state["cash"]:
+                state["cash"] -= entry_cost
+                target = raw_entry + STOP_ATR_MULTIPLE * REWARD_RISK * atr_value
+                state["position"] = {
+                    "qty": qty, "entry_fill": entry_fill, "entry_cost": entry_cost,
+                    "stop": stop, "target": target, "opened_at": candle_time,
+                    "setup": decision.get("setup", decision.get("reason", "BUY"))
+                }
+                state["last_event"] = "PAPER_BUY"
+                return {"event": "PAPER_BUY", "fill": round(entry_fill, 8),
+                        "qty": round(qty, 8), "stop": round(stop, 8),
+                        "target": round(target, 8), "fee": round(entry_fee, 8)}
+    state["last_event"] = "KILL_SWITCH_ENTRIES_DISABLED" if not allow_entries else (
+        "DAILY_LOSS_LOCK" if state["daily_locked"] else "HOLD")
+    return {"event": state["last_event"]}
+
+def write_health(state, status, error=None, path=HEALTH_PATH):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "service": "TradeNuro live-data paper trader", "mode": "PAPER_ONLY",
+        "status": status, "symbol": SYMBOL, "heartbeat_utc": datetime.now(timezone.utc).isoformat(),
+        "last_candle_time": state.get("last_candle_time"),
+        "equity_usdt": round(equity(state, float(state.get("last_mark", 0) or 0)), 6),
+        "trade_count": state.get("trade_count", 0), "daily_locked": state.get("daily_locked", False),
+        "live_orders": False, "error": str(error)[:300] if error else None
+    }
+    temp = path.with_suffix(path.suffix + ".tmp")
+    with temp.open("w", encoding="utf-8") as handle:
+        json.dump(payload, handle, indent=2)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temp, path)
+
+def run_once():
+    hourly = fetch_closed_candles(interval="1h", limit=250)
+    fifteen = fetch_closed_candles(interval="15m", limit=120)
+    five = fetch_closed_candles(interval="5m", limit=100)
+    if not five:
+        raise RuntimeError("Binance returned no closed 5m candles")
+    mark = fetch_mark_price()
+    state = load_state()
+    event = process_closed_candle(state, hourly, fifteen, five, mark,
+                                  allow_entries=not kill_switch_active())
+    state["last_event"] = event.get("event", "UNKNOWN")
+    save_state(state)
+    write_health(state, "RUNNING")
+    print(json.dumps({"event": event, "cash": round(state["cash"], 6),
+                      "equity": round(equity(state, mark), 6),
+                      "realized_pnl": round(state["realized_pnl"], 6),
+                      "trades": state["trade_count"], "daily_lock": state["daily_locked"],
+                      "kill_switch": kill_switch_active(), "live_orders": False}))
+    return event
+
+_STOP = False
+def _request_stop(_signum, _frame):
+    global _STOP
+    _STOP = True
+
+def run_forever():
+    global _STOP
+    signal.signal(signal.SIGTERM, _request_stop)
+    signal.signal(signal.SIGINT, _request_stop)
+    delay = 2
+    while not _STOP:
+        try:
+            run_once()
+            delay = 2
+        except Exception as exc:
+            try:
+                state = load_state()
+                write_health(state, "DEGRADED_RETRYING", exc)
+            except Exception:
+                pass
+            print(f"SAFE_RETRY: {type(exc).__name__}: {exc}", flush=True)
+            time.sleep(delay)
+            delay = min(delay * 2, 60)
+            continue
+        time.sleep(POLL_SECONDS)
+    try:
+        state = load_state()
+        write_health(state, "STOPPED")
+    except Exception:
+        pass
+
+if __name__ == "__main__":
+    print("TradeNuro continuous live-market PAPER mode; no API keys or live orders.")
+    run_forever()
