@@ -2,11 +2,24 @@
 import argparse
 import json
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 from .backtest import FEE_RATE, SLIPPAGE_RATE, fetch_history
 from .day_strategy import evaluate_day_setup
 
 DAY_MS = 86_400_000
+SESSION_TZ = ZoneInfo("Asia/Karachi")
+SESSION_START_HOUR = 21
+SESSION_END_HOUR = 22
+
+
+def _pk_day(timestamp_ms):
+    return datetime.fromtimestamp(timestamp_ms / 1000, timezone.utc).astimezone(SESSION_TZ).date().isoformat()
+
+
+def _in_entry_session(timestamp_ms):
+    local = datetime.fromtimestamp(timestamp_ms / 1000, timezone.utc).astimezone(SESSION_TZ)
+    return SESSION_START_HOUR <= local.hour < SESSION_END_HOUR
 RISK_FRACTION = 0.005
 DAILY_LOSS_LIMIT = 0.02
 MAX_NOTIONAL_FRACTION = 0.25
@@ -71,21 +84,30 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
     hourly_ptr = 0
     fifteen_ptr = 0
 
+    def close_position(raw_price):
+        nonlocal cash, position, daily_closed_trades, stop_for_day
+        cash, pnl = _close_position(cash, position, raw_price, trades)
+        position = None
+        daily_closed_trades += 1
+        if daily_closed_trades >= 2 or (daily_closed_trades == 1 and pnl > 0):
+            stop_for_day = True
+        return pnl
+
     for i in range(1, len(five_minute)):
         signal_candle = five_minute[i - 1]
         execution_candle = five_minute[i]
         signal_time = int(signal_candle[0]) + 300_000
         open_time, open_price, high, low, close = execution_candle[:5]
-        current_day = datetime.fromtimestamp(open_time / 1000, timezone.utc).date().isoformat()
+        current_day = _pk_day(int(open_time))
 
         if current_day != day_key:
             if position is not None:
                 # Defensive overnight close; normally the prior day's final bar closes it.
-                cash, _ = _close_position(cash, position, open_price, trades)
-                position = None
+                close_position(open_price)
             day_key = current_day
             day_start_equity = cash
             locked = False
+            daily_entries, daily_closed_trades, stop_for_day = 0, 0, False
 
         if trade_start_at_ms is not None and int(open_time) < trade_start_at_ms:
             skipped_warmup += 1
@@ -109,8 +131,7 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
 
         had_position_at_open = position is not None
         if position is not None and action == "EXIT":
-            cash, _ = _close_position(cash, position, open_price, trades)
-            position = None
+            close_position(open_price)
         elif position is not None:
             # Gap-through exits use the worse opening price. If both levels are
             # touched intrabar, stop is selected before target.
@@ -125,14 +146,14 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
                     raw_exit = position["stop"]
                 else:
                     raw_exit = position["target"]
-                cash, _ = _close_position(cash, position, raw_exit, trades)
-                position = None
+                close_position(raw_exit)
 
         if _equity(cash, position, open_price) <= day_start_equity * (1.0 - DAILY_LOSS_LIMIT):
             locked = True
 
         # Do not close and reopen on the same bar. Signals execute only at next bar open.
-        if (position is None and not had_position_at_open and not locked
+        if (position is None and not had_position_at_open and not locked and not stop_for_day
+                and daily_entries < 2 and _in_entry_session(signal_time)
                 and action == "BUY" and atr_value > 0):
             stop = open_price - STOP_ATR_MULTIPLE * atr_value
             risk_budget = _equity(cash, None, open_price) * RISK_FRACTION
@@ -148,22 +169,21 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
                 }
                 cash -= entry_fill * qty + entry_fee
                 entries += 1
+                daily_entries += 1
+                entry_signal_times.append(signal_time)
                 # Entry bar's remaining range is exposed to the same conservative model.
                 stop_hit = open_price <= stop or low <= stop
                 target_hit = open_price >= position["target"] or high >= position["target"]
                 if stop_hit or target_hit:
                     raw_exit = stop if stop_hit else position["target"]
-                    cash, _ = _close_position(cash, position, raw_exit, trades)
-                    position = None
+                    close_position(raw_exit)
 
-        # Day-trading mandate: liquidate before UTC date changes.
+        # Day-trading mandate: liquidate before Pakistan-local date changes.
         next_day = None
         if i + 1 < len(five_minute):
-            next_day = datetime.fromtimestamp(int(five_minute[i + 1][0]) / 1000,
-                                              timezone.utc).date().isoformat()
+            next_day = _pk_day(int(five_minute[i + 1][0]))
         if position is not None and (next_day != current_day or i == len(five_minute) - 1):
-            cash, _ = _close_position(cash, position, close, trades)
-            position = None
+            close_position(close)
 
         marked = _equity(cash, position, close)
         if marked <= day_start_equity * (1.0 - DAILY_LOSS_LIMIT):
@@ -172,8 +192,7 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
 
     final_equity = cash + (position["qty"] * five_minute[-1][4] if position else 0.0)
     if position:
-        cash, _ = _close_position(cash, position, five_minute[-1][4], trades)
-        position = None
+        close_position(five_minute[-1][4])
         final_equity = cash
 
     peak, max_drawdown = float(starting_cash), 0.0
@@ -207,6 +226,10 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
         "fees_and_slippage": "0.10% fee + 0.05% adverse slippage per side",
         "execution": "signal on closed 5m candle; next 5m open; stop-first; Pakistan-local end-of-day liquidation",
         "risk": "0.5% equity risk budget; 25% notional cap; 2% daily loss lock",
+        "entry_session": "21:00-22:00 Asia/Karachi (PKT), based on completed 5m signal candle close",
+        "all_entries_inside_session": all(_in_entry_session(ts) for ts in entry_signal_times),
+        "daily_trade_rule": "first net win stops the day; first loss/breakeven permits one final trade; second close stops",
+        "daily_reset_timezone": "Asia/Karachi",
         "warmup_candles_skipped": skipped_warmup,
         "live_orders": False,
     }
