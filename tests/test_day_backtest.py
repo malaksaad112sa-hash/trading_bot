@@ -2,7 +2,7 @@ import unittest
 from datetime import datetime, timezone
 from unittest.mock import patch
 
-from tradenuro.day_backtest import run_day_backtest, walk_forward_day_report, _in_entry_session
+from tradenuro.day_backtest import (run_day_backtest, walk_forward_day_report, _in_entry_session, compare_hourly_sessions)
 
 
 def series(n, interval, start=0, price=100.0):
@@ -48,6 +48,34 @@ class DayBacktestTests(unittest.TestCase):
             result = run_day_backtest(h, m15, m5)
         self.assertGreater(result["entries"], 0)
         self.assertTrue(result["all_entries_inside_session"])
+
+    def test_custom_session_hour_is_applied(self):
+        h, m15, m5 = self.inputs()
+        with patch("tradenuro.day_backtest.evaluate_day_setup",
+                   return_value={"action": "BUY", "atr": 0.5}):
+            result = run_day_backtest(h, m15, m5, session_start_hour=18)
+        self.assertEqual(result["entry_session"], "18:00-19:00 Asia/Karachi (PKT), based on completed 5m signal candle close")
+        self.assertTrue(result["all_entries_inside_session"])
+
+    def test_rejects_invalid_session_hour(self):
+        h, m15, m5 = self.inputs()
+        with self.assertRaisesRegex(ValueError, "session_start_hour"):
+            run_day_backtest(h, m15, m5, session_start_hour=24)
+
+    def test_hourly_comparison_checks_all_24_windows(self):
+        h, m15, m5 = self.inputs()
+        fake_full = {"net_return_pct": 1.0, "closed_trades": 12,
+                     "max_drawdown_pct": 2.0, "profit_factor": 1.2,
+                     "all_entries_inside_session": True}
+        fake_wf = {"available": True, "holdout_net_return_pct": 0.5,
+                   "holdout_trades": 11, "holdout_max_drawdown_pct": 1.0}
+        with patch("tradenuro.day_backtest.run_day_backtest", return_value=fake_full), \
+             patch("tradenuro.day_backtest.walk_forward_day_report", return_value=fake_wf):
+            report = compare_hourly_sessions(h, m15, m5)
+        self.assertEqual(len(report["sessions"]), 24)
+        self.assertEqual({x["session_pkt"] for x in report["sessions"]}, {
+            f"{hour:02d}:00-{(hour + 1) % 24:02d}:00" for hour in range(24)
+        })
 
     def test_daily_retry_rule_caps_entries_after_two_closes(self):
         h, m15, m5 = self.inputs(days=1)
