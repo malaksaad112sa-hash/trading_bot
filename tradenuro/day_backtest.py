@@ -17,9 +17,9 @@ def _pk_day(timestamp_ms):
     return datetime.fromtimestamp(timestamp_ms / 1000, timezone.utc).astimezone(SESSION_TZ).date().isoformat()
 
 
-def _in_entry_session(timestamp_ms):
+def _in_entry_session(timestamp_ms, start_hour=SESSION_START_HOUR):
     local = datetime.fromtimestamp(timestamp_ms / 1000, timezone.utc).astimezone(SESSION_TZ)
-    return SESSION_START_HOUR <= local.hour < SESSION_END_HOUR
+    return int(start_hour) <= local.hour < int(start_hour) + 1
 RISK_FRACTION = 0.005
 DAILY_LOSS_LIMIT = 0.02
 MAX_NOTIONAL_FRACTION = 0.25
@@ -63,7 +63,7 @@ def _validate_series(candles, interval_ms, label):
 
 
 def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
-                     trade_start_at_ms=None):
+                     trade_start_at_ms=None, session_start_hour=SESSION_START_HOUR):
     """Evaluate after each closed 5m candle; execute at the next 5m open.
 
     A trade is never carried over Pakistan-local midnight. The test window may use older
@@ -71,6 +71,8 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
     """
     if starting_cash <= 0:
         raise ValueError("Starting cash must be positive.")
+    if not isinstance(session_start_hour, int) or not 0 <= session_start_hour <= 23:
+        raise ValueError("session_start_hour must be an integer from 0 to 23.")
     _validate_series(hourly, 3_600_000, "1h")
     _validate_series(fifteen_minute, 900_000, "15m")
     _validate_series(five_minute, 300_000, "5m")
@@ -154,7 +156,7 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
 
         # Do not close and reopen on the same bar. Signals execute only at next bar open.
         if (position is None and not had_position_at_open and not locked and not stop_for_day
-                and daily_entries < 2 and _in_entry_session(signal_time)
+                and daily_entries < 2 and _in_entry_session(signal_time, session_start_hour)
                 and action == "BUY" and atr_value > 0):
             stop = open_price - STOP_ATR_MULTIPLE * atr_value
             risk_budget = _equity(cash, None, open_price) * RISK_FRACTION
@@ -227,8 +229,8 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
         "fees_and_slippage": "0.10% fee + 0.05% adverse slippage per side",
         "execution": "signal on closed 5m candle; next 5m open; stop-first; Pakistan-local end-of-day liquidation",
         "risk": "0.5% equity risk budget; 25% notional cap; 2% daily loss lock",
-        "entry_session": "21:00-22:00 Asia/Karachi (PKT), based on completed 5m signal candle close",
-        "all_entries_inside_session": all(_in_entry_session(ts) for ts in entry_signal_times),
+        "entry_session": f"{session_start_hour:02d}:00-{(session_start_hour + 1) % 24:02d}:00 Asia/Karachi (PKT), based on completed 5m signal candle close",
+        "all_entries_inside_session": all(_in_entry_session(ts, session_start_hour) for ts in entry_signal_times),
         "daily_trade_rule": "first net win stops the day; first loss/breakeven permits one final trade; second close stops",
         "daily_reset_timezone": "Asia/Karachi",
         "warmup_candles_skipped": skipped_warmup,
@@ -237,7 +239,7 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
 
 
 def walk_forward_day_report(hourly, fifteen_minute, five_minute, starting_cash=100.0,
-                            train_fraction=0.70):
+                            train_fraction=0.70, session_start_hour=SESSION_START_HOUR):
     if not 0.5 <= train_fraction <= 0.85:
         raise ValueError("train_fraction must be between 0.50 and 0.85.")
     split = int(len(five_minute) * train_fraction)
@@ -252,11 +254,13 @@ def walk_forward_day_report(hourly, fifteen_minute, five_minute, starting_cash=1
     train_end = int(train5[-1][0]) + 300_000
     train_h = [c for c in hourly if int(c[0]) + 3_600_000 <= train_end]
     train_m15 = [c for c in fifteen_minute if int(c[0]) + 900_000 <= train_end]
-    train = run_day_backtest(train_h, train_m15, train5, starting_cash)
+    train = run_day_backtest(train_h, train_m15, train5, starting_cash,
+                             session_start_hour=session_start_hour)
     test = run_day_backtest(hourly, fifteen_minute, test5, starting_cash,
-                            trade_start_at_ms=cutoff)
+                            trade_start_at_ms=cutoff, session_start_hour=session_start_hour)
     return {
         "available": True, "train_fraction": train_fraction,
+        "session_start_hour_pkt": session_start_hour,
         "train_net_return_pct": train["net_return_pct"],
         "train_buy_hold_return_pct": train["buy_hold_return_pct"],
         "train_max_drawdown_pct": train["max_drawdown_pct"],
@@ -271,20 +275,69 @@ def walk_forward_day_report(hourly, fifteen_minute, five_minute, starting_cash=1
     }
 
 
+def compare_hourly_sessions(hourly, fifteen_minute, five_minute, starting_cash=100.0):
+    """Run identical full-period and chronological holdout tests for all 24 PKT hours."""
+    results = []
+    for hour in range(24):
+        full = run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash,
+                                session_start_hour=hour)
+        wf = walk_forward_day_report(hourly, fifteen_minute, five_minute, starting_cash,
+                                     session_start_hour=hour)
+        results.append({
+            "session_pkt": f"{hour:02d}:00-{(hour + 1) % 24:02d}:00",
+            "full_period_return_pct": full["net_return_pct"],
+            "full_period_trades": full["closed_trades"],
+            "full_period_max_drawdown_pct": full["max_drawdown_pct"],
+            "full_period_profit_factor": full["profit_factor"],
+            "holdout_available": wf.get("available", False),
+            "holdout_return_pct": wf.get("holdout_net_return_pct"),
+            "holdout_trades": wf.get("holdout_trades"),
+            "holdout_max_drawdown_pct": wf.get("holdout_max_drawdown_pct"),
+            "all_entries_inside_session": full["all_entries_inside_session"],
+        })
+    # No single metric chooses the winner: prioritize positive holdout, then sample size,
+    # then drawdown. Sessions with fewer than 10 holdout trades are marked insufficient.
+    for item in results:
+        item["evidence_sufficient"] = bool(
+            item["holdout_available"] and (item["holdout_trades"] or 0) >= 10
+        )
+    results.sort(key=lambda x: (
+        x["evidence_sufficient"],
+        x["holdout_return_pct"] if x["holdout_return_pct"] is not None else -1e9,
+        x["holdout_trades"] or 0,
+        -(x["holdout_max_drawdown_pct"] or 1e9),
+    ), reverse=True)
+    return {
+        "symbol": "BTCUSDT",
+        "lookback_days": (int(five_minute[-1][0]) - int(five_minute[0][0])) // DAY_MS,
+        "timezone": "Asia/Karachi",
+        "strategy_unchanged": True,
+        "paper_only": True,
+        "ranking_note": "Evidence sufficiency requires at least 10 chronological holdout trades; ranking is exploratory, not proof of future profitability.",
+        "sessions": results,
+        "best_evidence_candidate": next((x for x in results if x["evidence_sufficient"]), None),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description="TradeNuro multi-timeframe day-trading paper research")
     parser.add_argument("--symbol", default="BTCUSDT")
     parser.add_argument("--days", type=int, default=90)
     parser.add_argument("--cash", type=float, default=100.0)
     parser.add_argument("--output", default="tradenuro_day_backtest.json")
+    parser.add_argument("--compare-hours", action="store_true",
+                        help="Compare all 24 one-hour Asia/Karachi entry windows.")
     args = parser.parse_args()
     if args.days < 10:
         raise ValueError("Use at least 10 days for this intraday research run.")
     hourly = fetch_history(args.symbol, "1h", args.days + 5)
     fifteen = fetch_history(args.symbol, "15m", args.days + 2)
     five = fetch_history(args.symbol, "5m", args.days)
-    report = run_day_backtest(hourly, fifteen, five, args.cash)
-    report["walk_forward"] = walk_forward_day_report(hourly, fifteen, five, args.cash)
+    if args.compare_hours:
+        report = compare_hourly_sessions(hourly, fifteen, five, args.cash)
+    else:
+        report = run_day_backtest(hourly, fifteen, five, args.cash)
+        report["walk_forward"] = walk_forward_day_report(hourly, fifteen, five, args.cash)
     report.update({"symbol": args.symbol, "lookback_days": args.days,
                    "strategy": "1h trend + 15m breakout/pullback + 5m confirmation"})
     with open(args.output, "w", encoding="utf-8") as handle:
