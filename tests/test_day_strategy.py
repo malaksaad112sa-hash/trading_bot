@@ -15,9 +15,9 @@ class DayStrategyTests(unittest.TestCase):
     def make_inputs(self):
         # Latest closed candles align at 10:00 UTC: 1h at 09:00,
         # 15m at 09:45 and 5m at 09:55.
-        hourly = candles(60, 3_600_000, start=0, drift=0.15)
-        fifteen = candles(30, 900_000, start=0, drift=0.08)
-        five = candles(30, 300_000, start=0, drift=0.025)
+        hourly = candles(60, 3_600_000, start=40 * 3_600_000, drift=0.15)
+        fifteen = candles(30, 900_000, start=92 * 3_600_000 + 30 * 60_000, drift=0.08)
+        five = candles(30, 300_000, start=97 * 3_600_000 + 30 * 60_000, drift=0.025)
         return hourly, fifteen, five
 
     def test_requires_sufficient_closed_history(self):
