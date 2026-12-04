@@ -252,6 +252,31 @@ def run_backtest(candles, starting_cash=100.0):
     }
 
 
+def walk_forward_report(candles, starting_cash=100.0, train_fraction=0.70):
+    """Chronological holdout: test period receives prior candles only as indicator warm-up."""
+    if not 0.5 <= train_fraction <= 0.85:
+        raise ValueError("train_fraction must be between 0.50 and 0.85.")
+    split = int(len(candles) * train_fraction)
+    warmup_start = max(0, split - 220)
+    if split < 300 or len(candles) - warmup_start < 300:
+        return {"available": False, "reason": "not_enough_candles_for_chronological_holdout"}
+    train = run_backtest(candles[:split], starting_cash)
+    test = run_backtest(candles[warmup_start:], starting_cash)
+    return {
+        "available": True,
+        "train_fraction": train_fraction,
+        "train_candles": train["candles"],
+        "test_candles_including_warmup": test["candles"],
+        "train_net_return_pct": train["net_return_pct"],
+        "test_net_return_pct": test["net_return_pct"],
+        "test_buy_hold_return_pct": test["buy_hold_return_pct"],
+        "test_max_drawdown_pct": test["max_drawdown_pct"],
+        "test_trades": test["trades"],
+        "test_profit_factor": test["profit_factor"],
+        "interpretation": "The final chronological segment is held out from strategy design; warm-up candles are not traded.",
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description="TradeNuro historical paper backtest")
     parser.add_argument("--symbol", default=SETTINGS.symbol)
@@ -262,6 +287,7 @@ def main():
     args = parser.parse_args()
     candles = fetch_history(args.symbol, args.interval, args.days)
     report = run_backtest(candles, args.cash)
+    report["walk_forward"] = walk_forward_report(candles, args.cash)
     report.update({"symbol": args.symbol, "interval": args.interval, "lookback_days": args.days})
     with open(args.output, "w", encoding="utf-8") as handle:
         json.dump(report, handle, indent=2)
