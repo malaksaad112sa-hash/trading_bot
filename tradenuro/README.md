@@ -1,19 +1,30 @@
-# TradeNuro AI — safe foundation
+# TradeNuro AI — research and paper-only foundation
 
-This package is an isolated first milestone on `foundation/testnet-first`.
-It fetches public Binance market candles and emits a signal only.
+## Current milestone
+- Adaptive BTC Spot research strategy: EMA trend regime + 20-candle breakout + volume confirmation + ATR volatility filter.
+- Persistent paper engine; no authenticated API or real order placement.
+- Historical backtester: public Binance Spot candles, next-open execution, fees, adverse slippage, conservative stop-first handling, daily loss circuit breaker, and buy-and-hold benchmark.
+- CI runs unit tests on the isolated `foundation/testnet-first` branch.
 
-## Safety boundary
-- No API keys, authenticated endpoints, order methods, or live execution code.
-- Paper/signal-only mode is mandatory; configuration rejects live mode.
-- Risk defaults: 0.5% maximum risk per trade, 2% daily loss lock, 25% notional cap.
-- Strategy uses closed candles only.
+## Run a historical test
+From the repository root (Python 3.10+):
 
-## Run
-From the repository root: `python -m tradenuro.app`
-Run tests: `python -m unittest discover -s tests -v`
+```bash
+python -m tradenuro.backtest --symbol BTCUSDT --interval 1h --days 365 --cash 100
+```
 
-This is not a profitable-strategy claim and is not ready to trade real funds.
-Next gates: robust historical backtesting with fees/slippage, persistent paper ledger,
-exchange symbol-filter validation, restart/reconciliation tests, and extended paper
-forward-testing. Live execution remains out of scope until all gates pass.
+The command downloads public klines (no API key), ignores any still-open candle, and writes `tradenuro_backtest.json`.
+For a shorter-timeframe stress test, use `--interval 15m --days 90`.
+
+## Execution assumptions
+- Signals use completed candles and execute at the following candle open.
+- Fee assumption: 0.10% per side; slippage assumption: 0.05% adverse per side.
+- If stop and target are both touched in one candle, stop is assumed first.
+- Any open position is liquidated at the final close for reporting.
+- Buy-and-hold uses the same fee and slippage assumptions.
+- These are assumptions, not a promise of actual fills or profitability.
+
+## Safety
+- Paper mode is mandatory. No API keys, authenticated endpoints, or live order methods are included.
+- Risk defaults remain capped at 0.5% equity per trade, 2% daily loss, and 25% notional.
+- A backtest is not proof of future performance. Inspect out-of-sample and multiple market regimes before considering any execution upgrade.
