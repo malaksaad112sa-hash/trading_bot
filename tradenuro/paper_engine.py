@@ -14,7 +14,7 @@ def load_state():
     return {"cash":SETTINGS.starting_cash_usdt,"position":None,
             "day":datetime.now(timezone.utc).date().isoformat(),
             "day_start_equity":SETTINGS.starting_cash_usdt,"locked":False,
-            "trades":0,"realized_pnl":0.0}
+            "trades":0,"realized_pnl":0.0,"last_candle_time":None}
 
 def save_state(state):
     temp=STATE_PATH+".tmp"
@@ -29,6 +29,9 @@ def equity(state,price):
 def process_candle(state,candles):
     """Process one newly closed candle; stop is checked before target conservatively."""
     last=candles[-1]
+    if state.get("last_candle_time")==last[0]:
+        return {"event":"DUPLICATE_CANDLE_IGNORED"}
+    state["last_candle_time"]=last[0]
     price,low,high=last[4],last[3],last[2]
     day=datetime.fromtimestamp(last[0]/1000,tz=timezone.utc).date().isoformat()
     if day!=state["day"]:
