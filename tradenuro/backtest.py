@@ -5,10 +5,13 @@ Fees and adverse slippage are charged on both sides. Stop is assumed before targ
 when both are touched in one candle. This module never sends exchange orders.
 """
 import argparse
+import csv
+import io
 import json
-import math
 import time
+import zipfile
 from datetime import datetime, timedelta, timezone
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -23,35 +26,85 @@ INTERVAL_MS = {
 }
 
 
+def _download_archive_rows(symbol, interval, period, year, month, day=None):
+    """Read a public Binance Vision ZIP archive (monthly or daily)."""
+    if period == "monthly":
+        filename = f"{symbol}-{interval}-{year}-{month:02d}.zip"
+        path = f"data/spot/monthly/klines/{symbol}/{interval}/{filename}"
+    else:
+        filename = f"{symbol}-{interval}-{year}-{month:02d}-{day:02d}.zip"
+        path = f"data/spot/daily/klines/{symbol}/{interval}/{filename}"
+    request = Request("https://data.binance.vision/" + path,
+                      headers={"User-Agent": "TradeNuro-Research/1.0"})
+    with urlopen(request, timeout=45) as response:
+        payload = response.read()
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        csv_name = next(name for name in archive.namelist() if name.lower().endswith(".csv"))
+        raw = archive.read(csv_name).decode("utf-8")
+    rows = []
+    for row in csv.reader(io.StringIO(raw)):
+        if row and row[0].strip().isdigit():
+            rows.append([int(row[0]), float(row[1]), float(row[2]),
+                         float(row[3]), float(row[4]), float(row[5])])
+    return rows
+
+
 def fetch_history(symbol="BTCUSDT", interval="1h", days=365):
-    """Download public Binance Spot klines in pages; no API key is used."""
+    """Download completed klines; fall back to public Binance Vision archives."""
     if interval not in INTERVAL_MS or days < 2:
         raise ValueError("Unsupported interval or lookback; days must be >= 2.")
-    end_ms = int(time.time() * 1000)
+    now = datetime.now(timezone.utc)
+    end_ms = int(now.timestamp() * 1000)
     start_ms = end_ms - days * 86_400_000
-    rows, cursor = [], start_ms
-    while cursor < end_ms:
-        params = urlencode({"symbol": symbol, "interval": interval,
-                            "startTime": cursor, "endTime": end_ms, "limit": 1000})
-        req = Request("https://api.binance.com/api/v3/klines?" + params,
-                      headers={"User-Agent": "TradeNuro-Research/1.0"})
-        with urlopen(req, timeout=20) as response:
-            page = json.loads(response.read().decode("utf-8"))
-        if not page:
-            break
-        rows.extend(page)
-        next_cursor = int(page[-1][0]) + INTERVAL_MS[interval]
-        if next_cursor <= cursor:
-            raise RuntimeError("Binance history pagination did not advance.")
-        cursor = next_cursor
-        if len(page) < 1000:
-            break
-        time.sleep(0.15)
-    # Keep only completed candles; Binance's latest row may still be forming.
-    now_ms = int(time.time() * 1000)
-    return [[int(r[0]), float(r[1]), float(r[2]), float(r[3]),
-             float(r[4]), float(r[5])] for r in rows
-            if int(r[0]) + INTERVAL_MS[interval] <= now_ms]
+
+    # Use Binance REST where accessible.
+    try:
+        rows, cursor = [], start_ms
+        while cursor < end_ms:
+            params = urlencode({"symbol": symbol, "interval": interval,
+                                "startTime": cursor, "endTime": end_ms, "limit": 1000})
+            req = Request("https://api.binance.com/api/v3/klines?" + params,
+                          headers={"User-Agent": "TradeNuro-Research/1.0"})
+            with urlopen(req, timeout=20) as response:
+                page = json.loads(response.read().decode("utf-8"))
+            if not page:
+                break
+            rows.extend(page)
+            next_cursor = int(page[-1][0]) + INTERVAL_MS[interval]
+            if next_cursor <= cursor:
+                raise RuntimeError("Binance history pagination did not advance.")
+            cursor = next_cursor
+            if len(page) < 1000:
+                break
+            time.sleep(0.15)
+        if rows:
+            return [[int(r[0]), float(r[1]), float(r[2]), float(r[3]),
+                     float(r[4]), float(r[5])] for r in rows
+                    if int(r[0]) + INTERVAL_MS[interval] <= end_ms]
+    except (HTTPError, URLError, TimeoutError):
+        pass
+
+    # Fallback: monthly archives for completed months and daily archives for current month.
+    first = datetime.fromtimestamp(start_ms / 1000, timezone.utc).date().replace(day=1)
+    previous_month = (now.date().replace(day=1) - timedelta(days=1)).replace(day=1)
+    rows = []
+    month_cursor = first
+    while month_cursor <= previous_month:
+        rows.extend(_download_archive_rows(symbol, interval, "monthly",
+                                           month_cursor.year, month_cursor.month))
+        month_cursor = (month_cursor.replace(day=28) + timedelta(days=4)).replace(day=1)
+
+    current_month = now.date().replace(day=1)
+    day_cursor = max(current_month, datetime.fromtimestamp(start_ms / 1000, timezone.utc).date())
+    yesterday = now.date() - timedelta(days=1)
+    while day_cursor <= yesterday:
+        rows.extend(_download_archive_rows(symbol, interval, "daily",
+                                           day_cursor.year, day_cursor.month, day_cursor.day))
+        day_cursor += timedelta(days=1)
+
+    unique = {row[0]: row for row in rows if start_ms <= row[0] and
+              row[0] + INTERVAL_MS[interval] <= end_ms}
+    return [unique[key] for key in sorted(unique)]
 
 
 def _ema_series(values, period):
