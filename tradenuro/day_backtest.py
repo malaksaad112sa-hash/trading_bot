@@ -68,6 +68,8 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
     day_key, day_start_equity, locked = None, float(starting_cash), False
     trades, equity_curve, entries = [], [], 0
     skipped_warmup = 0
+    hourly_ptr = 0
+    fifteen_ptr = 0
 
     for i in range(1, len(five_minute)):
         signal_candle = five_minute[i - 1]
@@ -90,9 +92,18 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
             equity_curve.append(cash)
             continue
 
-        # Form a decision only from candles closed by signal_time.
-        history5 = five_minute[:i]
-        signal = evaluate_day_setup(hourly, fifteen_minute, history5)
+        # Advance higher-timeframe cursors once. Pass only a bounded indicator
+        # warm-up window so the 90-day 5m simulation remains computationally viable.
+        while (hourly_ptr < len(hourly)
+               and int(hourly[hourly_ptr][0]) + 3_600_000 <= signal_time):
+            hourly_ptr += 1
+        while (fifteen_ptr < len(fifteen_minute)
+               and int(fifteen_minute[fifteen_ptr][0]) + 900_000 <= signal_time):
+            fifteen_ptr += 1
+        history1h = hourly[max(0, hourly_ptr - 200):hourly_ptr]
+        history15 = fifteen_minute[max(0, fifteen_ptr - 100):fifteen_ptr]
+        history5 = five_minute[max(0, i - 30):i]
+        signal = evaluate_day_setup(history1h, history15, history5)
         action = signal.get("action", "HOLD")
         atr_value = float(signal.get("atr") or 0.0)
 
