@@ -258,12 +258,25 @@ def write_health(state, status, error=None, path=HEALTH_PATH):
         os.fsync(handle.fileno())
     os.replace(temp, path)
 
+def validate_fresh_5m_candles(five, now_ms, max_age_ms=15 * 60_000):
+    """Fail closed if the latest completed 5m market candle is too old."""
+    if not five:
+        raise RuntimeError("No closed 5m candles available")
+    latest_close_ms = int(five[-1][0]) + 300_000
+    age_ms = int(now_ms) - latest_close_ms
+    if age_ms < 0:
+        raise RuntimeError("Latest 5m candle close is in the future")
+    if age_ms > max_age_ms:
+        raise RuntimeError(
+            f"Stale 5m market data: latest close is {age_ms // 60_000} minutes old"
+        )
+    return age_ms
+
 def run_once():
     hourly = fetch_closed_candles(interval="1h", limit=250)
     fifteen = fetch_closed_candles(interval="15m", limit=120)
     five = fetch_closed_candles(interval="5m", limit=100)
-    if not five:
-        raise RuntimeError("Binance returned no closed 5m candles")
+    validate_fresh_5m_candles(five, int(time.time() * 1000))
     mark = fetch_mark_price()
     state = load_state()
     event = process_closed_candle(state, hourly, fifteen, five, mark,
