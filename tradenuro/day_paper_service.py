@@ -113,10 +113,10 @@ def process_closed_candle(state, hourly, fifteen, five, mark_price,
     close = float(candle[4])
     day = utc_day(candle_time)
 
-    # At UTC rollover, close any position at the last available closed-candle mark.
+    # At UTC rollover, close at the previous session's last stored 5m close.
     if state.get("day") is not None and day != state["day"]:
         if state.get("position"):
-            _close_position(state, close, "utc_day_end")
+            _close_position(state, float(state.get("last_candle_close", close)), "utc_day_end")
         state["day"] = day
         state["day_start_equity"] = equity(state, close)
         state["daily_locked"] = False
@@ -125,6 +125,7 @@ def process_closed_candle(state, hourly, fifteen, five, mark_price,
         state["day_start_equity"] = equity(state, close)
 
     state["last_candle_time"] = candle_time
+    state["last_candle_close"] = close
     state["updated_at"] = datetime.now(timezone.utc).isoformat()
     state["last_mark"] = float(mark_price)
 
