@@ -1,0 +1,25 @@
+services:
+  tradenuro-paper:
+    build:
+      context: .
+      dockerfile: Dockerfile.paper
+    container_name: tradenuro-paper
+    restart: unless-stopped
+    environment:
+      TRADENURO_SYMBOL: BTCUSDT
+      TRADENURO_STARTING_CASH: "100"
+      TRADENURO_POLL_SECONDS: "20"
+      TRADENURO_DAY_STATE_PATH: /data/day_paper_state.json
+      TRADENURO_HEALTH_PATH: /data/health.json
+      TRADENURO_KILL_SWITCH_PATH: /data/KILL_SWITCH
+    volumes:
+      - tradenuro-paper-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+volumes:
+  tradenuro-paper-data:
