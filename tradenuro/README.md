@@ -13,7 +13,7 @@ From the repository root (Python 3.10+):
 python -m tradenuro.backtest --symbol BTCUSDT --interval 1h --days 365 --cash 100
 ```
 
-The command downloads public klines (no API key), ignores any still-open candle, and writes `tradenuro_backtest.json`.
+The command downloads public klines (no API key), ignores any still-open candle, and writes `tradenuro_backtest.json`. The report includes a chronological 70/30 train/holdout split when enough data is available; the test segment includes 220 earlier candles only for indicator warm-up, not trading.
 For a shorter-timeframe stress test, use `--interval 15m --days 90`.
 
 ## Execution assumptions
@@ -26,5 +26,5 @@ For a shorter-timeframe stress test, use `--interval 15m --days 90`.
 
 ## Safety
 - Paper mode is mandatory. No API keys, authenticated endpoints, or live order methods are included.
-- Risk defaults remain capped at 0.5% equity per trade, 2% daily loss, and 25% notional.
+- The default live-paper polling interval is 1h to reduce noise and unnecessary trading; 15m can be selected for stress testing.\n- Risk defaults remain capped at 0.5% equity per trade, 2% daily loss, and 25% notional.
 - A backtest is not proof of future performance. Inspect out-of-sample and multiple market regimes before considering any execution upgrade.
