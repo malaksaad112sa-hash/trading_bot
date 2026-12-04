@@ -32,6 +32,17 @@ class AdaptivePaperTests(unittest.TestCase):
         self.assertEqual(event["event"],"HOLD")
         self.assertIsNone(state["position"])
 
+    def test_confirmed_breakout_opens_capped_paper_position(self):
+        candles=sample_candles()
+        last=candles[-1]
+        last[1],last[2],last[3],last[4],last[5]=129.9,130.2,129.8,130.0,2000.0
+        self.assertEqual(evaluate(candles)["action"],"BUY")
+        state=self.initial_state()
+        event=process_candle(state,candles)
+        self.assertEqual(event["event"],"BUY")
+        self.assertIsNotNone(state["position"])
+        self.assertLessEqual(state["position"]["qty"]*state["position"]["entry"],25.000001)
+
     def test_daily_loss_lock(self):
         state=self.initial_state(cash=97.0)
         process_candle(state,sample_candles())
