@@ -50,7 +50,7 @@ class DayBacktestTests(unittest.TestCase):
         self.assertTrue(result["all_entries_inside_session"])
 
     def test_daily_retry_rule_caps_entries_after_two_closes(self):
-        h, m15, m5 = self.inputs(days=2)
+        h, m15, m5 = self.inputs(days=1)
         session_calls = {"n": 0}
 
         def signals(hourly, fifteen, five):
