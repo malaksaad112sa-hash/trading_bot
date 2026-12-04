@@ -51,8 +51,10 @@ class DayPaperServiceTests(unittest.TestCase):
     def test_daily_loss_lock_blocks_new_entries(self):
         h, m15, m5 = self.inputs()
         state = default_state()
-        state["day"] = "2000-01-01"
+        from tradenuro.day_paper_service import utc_day
+        state["day"] = utc_day(m5[-1][0])
         state["cash"] = 97.0
+        state["day_start_equity"] = 100.0
         with patch("tradenuro.day_paper_service.evaluate_day_setup",
                    return_value={"action": "BUY", "atr": 1.0}):
             event = process_closed_candle(state, h, m15, m5, m5[-1][4])
