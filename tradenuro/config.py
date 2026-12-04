@@ -4,7 +4,7 @@ from dataclasses import dataclass
 @dataclass(frozen=True)
 class Settings:
     symbol: str = "BTCUSDT"
-    interval: str = "15m"
+    interval: str = "1h"
     starting_cash_usdt: float = 100.0
     risk_per_trade: float = 0.005
     max_daily_loss: float = 0.02
