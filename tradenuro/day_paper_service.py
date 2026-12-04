@@ -37,6 +37,10 @@ def trading_day(timestamp_ms):
         SESSION_TIMEZONE
     ).date().isoformat()
 
+def utc_day(timestamp_ms):
+    """Backward-compatible name; daily accounting now follows Pakistan time."""
+    return trading_day(timestamp_ms)
+
 def entry_session_open(candle_close_ms):
     """Allow new entries only when the completed 5m candle closes 21:00-22:00 PKT."""
     local_time = datetime.fromtimestamp(candle_close_ms / 1000, timezone.utc).astimezone(
