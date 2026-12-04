@@ -2,7 +2,7 @@ name: TradeNuro safety tests
 
 on:
   push:
-    branches: ["foundation/testnet-first"]
+    branches: ["main", "foundation/testnet-first"]
   pull_request:
     branches: ["main"]
 
