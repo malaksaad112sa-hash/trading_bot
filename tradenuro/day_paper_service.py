@@ -4,6 +4,7 @@ import os
 import signal
 import time
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from urllib.request import Request, urlopen
 
@@ -22,13 +23,26 @@ POLL_SECONDS = max(10, int(os.getenv("TRADENURO_POLL_SECONDS", "20")))
 STATE_PATH = Path(os.getenv("TRADENURO_DAY_STATE_PATH", "tradenuro_day_paper_state.json"))
 HEALTH_PATH = Path(os.getenv("TRADENURO_HEALTH_PATH", "tradenuro_health.json"))
 KILL_PATH = Path(os.getenv("TRADENURO_KILL_SWITCH_PATH", "tradenuro_paper_kill_switch.json"))
+SESSION_TIMEZONE = ZoneInfo("Asia/Karachi")
+SESSION_START_HOUR = 21
+SESSION_END_HOUR = 22
 DATA_PROVIDER = os.getenv("TRADENURO_DATA_PROVIDER", "binance").strip().lower()
 if DATA_PROVIDER not in {"binance", "kraken"}:
     raise ValueError("TRADENURO_DATA_PROVIDER must be binance or kraken")
 BASE_URL = "https://api.kraken.com" if DATA_PROVIDER == "kraken" else "https://api.binance.com"
 
-def utc_day(timestamp_ms):
-    return datetime.fromtimestamp(timestamp_ms / 1000, timezone.utc).date().isoformat()
+def trading_day(timestamp_ms):
+    """Pakistan-local calendar day for daily limits and counter resets."""
+    return datetime.fromtimestamp(timestamp_ms / 1000, timezone.utc).astimezone(
+        SESSION_TIMEZONE
+    ).date().isoformat()
+
+def entry_session_open(candle_close_ms):
+    """Allow new entries only when the completed 5m candle closes 21:00-22:00 PKT."""
+    local_time = datetime.fromtimestamp(candle_close_ms / 1000, timezone.utc).astimezone(
+        SESSION_TIMEZONE
+    )
+    return SESSION_START_HOUR <= local_time.hour < SESSION_END_HOUR
 
 def _request_json(path):
     request = Request(BASE_URL + path, headers={"User-Agent": "TradeNuroAI-paper/1.0"})
@@ -148,12 +162,13 @@ def process_closed_candle(state, hourly, fifteen, five, mark_price,
     if state.get("last_candle_time") is not None and candle_time < int(state["last_candle_time"]):
         raise ValueError("Received stale candle older than persisted state")
     close = float(candle[4])
-    day = utc_day(candle_time)
+    candle_close_time = candle_time + 300_000
+    day = trading_day(candle_close_time)
 
-    # At UTC rollover, close at the previous session's last stored 5m close.
+    # At Pakistan-local midnight, close at the previous session's last stored 5m close.
     if state.get("day") is not None and day != state["day"]:
         if state.get("position"):
-            _close_position(state, float(state.get("last_candle_close", close)), "utc_day_end")
+            _close_position(state, float(state.get("last_candle_close", close)), "pk_day_end")
         state["day"] = day
         state["day_start_equity"] = equity(state, close)
         state["daily_locked"] = False
@@ -188,7 +203,8 @@ def process_closed_candle(state, hourly, fifteen, five, mark_price,
 
     if (state.get("position") is None and allow_entries and not state["daily_locked"]
             and not state.get("daily_trade_stop", False)
-            and int(state.get("daily_entry_count", 0)) < 2):
+            and int(state.get("daily_entry_count", 0)) < 2
+            and entry_session_open(candle_close_time)):
         decision = evaluate_day_setup(hourly, fifteen, five)
         atr_value = float(decision.get("atr") or 0.0)
         if decision.get("action") == "BUY" and atr_value > 0:
