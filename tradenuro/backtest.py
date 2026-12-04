@@ -187,6 +187,21 @@ def run_backtest(candles, starting_cash=100.0):
                             "entry_fee": entry_fee, "stop": stop,
                             "target": open_price + 4.0 * signal_atr}
                 entry_count += 1
+                # Entry occurs at this candle's open, so its later range must
+                # be checked too. Use stop-first ordering on the entry candle.
+                entry_exit = stop if low <= stop else (
+                    position["target"] if high >= position["target"] else None)
+                if entry_exit is not None:
+                    exit_fill = _fill_price(entry_exit, "sell")
+                    gross = (exit_fill - position["entry_fill"]) * position["qty"]
+                    exit_fee = exit_fill * position["qty"] * FEE_RATE
+                    net = gross - exit_fee - position["entry_fee"]
+                    cash += exit_fill * position["qty"] - exit_fee
+                    trades.append(net)
+                    if net > 0: wins += 1
+                    if net > 0: gross_profit += net
+                    else: gross_loss += abs(net)
+                    position = None
 
         mark_equity = _equity(cash, position, close)
         if mark_equity <= day_start_equity * 0.98:
