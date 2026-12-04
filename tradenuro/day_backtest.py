@@ -79,6 +79,7 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
 
     cash, position = float(starting_cash), None
     day_key, day_start_equity, locked = None, float(starting_cash), False
+    daily_entries, daily_closed_trades, stop_for_day = 0, 0, False
     trades, equity_curve, entries, entry_signal_times = [], [], 0, []
     skipped_warmup = 0
     hourly_ptr = 0
