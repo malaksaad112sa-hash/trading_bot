@@ -8,7 +8,7 @@ on:
         required: true
         default: "90"
   push:
-    branches: ["foundation/testnet-first", "foundation/daily-loss-retry"]
+    branches: ["main", "foundation/testnet-first", "foundation/daily-loss-retry"]
     paths:
       - "tradenuro/day_backtest.py"
       - "tradenuro/day_strategy.py"
