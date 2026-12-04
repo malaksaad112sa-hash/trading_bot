@@ -1,0 +1,37 @@
+# TradeNuro continuous paper service
+
+This process polls **public Binance Spot market data** for BTCUSDT (1h/15m/5m) and simulates trades only. It does not need Binance credentials and contains no authenticated order endpoint.
+
+## Run with Docker Compose
+
+From the repository root on an always-on Linux host with Docker Compose installed:
+
+```bash
+docker compose -f docker-compose.paper.yml up -d --build
+docker compose -f docker-compose.paper.yml logs -f
+```
+
+Persistent state and health files are stored in the named volume `tradenuro-paper-data`. The container restarts after process or host restarts. This repository change does not deploy or start a remote server by itself.
+
+## Controls
+
+- Stop service: `docker compose -f docker-compose.paper.yml down`
+- Pause new entries: create the file `KILL_SWITCH` in the mounted `/data` volume; existing paper positions continue to be managed for exits.
+- Resume new entries: remove `KILL_SWITCH`.
+- Inspect heartbeat: `/data/health.json`
+- Inspect account state: `/data/day_paper_state.json`
+
+For a one-off local run: `python -m tradenuro.day_paper_service`.
+
+## Paper assumptions
+
+- Starting simulated cash: 100 USDT.
+- 0.5% equity risk budget per trade; stop at 2x 15m ATR; 2R target.
+- 25% maximum notional exposure; 2% daily equity-loss lock.
+- Estimated 0.10% fee and 0.05% adverse slippage per side.
+- Signals use closed candles. Since this is a live poller rather than a historical exchange fill simulator, paper entries use the current public ticker price after a newly closed 5m signal is observed. Actual latency and fills may differ.
+- Intrabar stop and target collisions resolve stop-first. Positions are closed at UTC day rollover.
+
+## Safety and limitations
+
+This service is PAPER_ONLY. No live order execution exists in this module. The kill switch blocks new entries; it does not intentionally abandon open paper positions. A persistent host is required for continuous operation. GitHub Actions is not a 24/7 runtime. Never store Binance trading keys in this service.
