@@ -76,7 +76,7 @@ def default_state():
         "schema_version": 1, "symbol": SYMBOL, "cash": STARTING_CASH,
         "position": None, "day": None, "day_start_equity": STARTING_CASH,
         "daily_locked": False, "realized_pnl": 0.0, "trade_count": 0,
-        "wins": 0, "losses": 0, "last_candle_time": None, "last_event": "STARTED",
+        "wins": 0, "losses": 0, "daily_entry_count": 0, "daily_wins": 0,\n        "daily_losses": 0, "daily_trade_stop": False,\n        "last_candle_time": None, "last_event": "STARTED",
         "updated_at": None
     }
 
@@ -169,7 +169,7 @@ def process_closed_candle(state, hourly, fifteen, five, mark_price,
         if decision.get("action") == "EXIT":
             return _close_position(state, mark_price, decision.get("reason", "strategy_exit"))
 
-    if state.get("position") is None and allow_entries and not state["daily_locked"]:
+    if (state.get("position") is None and allow_entries and not state["daily_locked"]\n            and not state.get("daily_trade_stop", False)\n            and int(state.get("daily_entry_count", 0)) < 2):
         decision = evaluate_day_setup(hourly, fifteen, five)
         atr_value = float(decision.get("atr") or 0.0)
         if decision.get("action") == "BUY" and atr_value > 0:
