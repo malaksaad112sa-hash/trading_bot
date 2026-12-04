@@ -4,6 +4,7 @@ import os
 import signal
 import time
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from urllib.request import Request, urlopen
 
@@ -22,13 +23,30 @@ POLL_SECONDS = max(10, int(os.getenv("TRADENURO_POLL_SECONDS", "20")))
 STATE_PATH = Path(os.getenv("TRADENURO_DAY_STATE_PATH", "tradenuro_day_paper_state.json"))
 HEALTH_PATH = Path(os.getenv("TRADENURO_HEALTH_PATH", "tradenuro_health.json"))
 KILL_PATH = Path(os.getenv("TRADENURO_KILL_SWITCH_PATH", "tradenuro_paper_kill_switch.json"))
+SESSION_TIMEZONE = ZoneInfo("Asia/Karachi")
+SESSION_START_HOUR = 21
+SESSION_END_HOUR = 22
 DATA_PROVIDER = os.getenv("TRADENURO_DATA_PROVIDER", "binance").strip().lower()
 if DATA_PROVIDER not in {"binance", "kraken"}:
     raise ValueError("TRADENURO_DATA_PROVIDER must be binance or kraken")
 BASE_URL = "https://api.kraken.com" if DATA_PROVIDER == "kraken" else "https://api.binance.com"
 
+def trading_day(timestamp_ms):
+    """Pakistan-local calendar day for daily limits and counter resets."""
+    return datetime.fromtimestamp(timestamp_ms / 1000, timezone.utc).astimezone(
+        SESSION_TIMEZONE
+    ).date().isoformat()
+
 def utc_day(timestamp_ms):
-    return datetime.fromtimestamp(timestamp_ms / 1000, timezone.utc).date().isoformat()
+    """Backward-compatible name; daily accounting now follows Pakistan time."""
+    return trading_day(timestamp_ms)
+
+def entry_session_open(candle_close_ms):
+    """Allow new entries only when the completed 5m candle closes 21:00-22:00 PKT."""
+    local_time = datetime.fromtimestamp(candle_close_ms / 1000, timezone.utc).astimezone(
+        SESSION_TIMEZONE
+    )
+    return SESSION_START_HOUR <= local_time.hour < SESSION_END_HOUR
 
 def _request_json(path):
     request = Request(BASE_URL + path, headers={"User-Agent": "TradeNuroAI-paper/1.0"})
@@ -76,7 +94,9 @@ def default_state():
         "schema_version": 1, "symbol": SYMBOL, "cash": STARTING_CASH,
         "position": None, "day": None, "day_start_equity": STARTING_CASH,
         "daily_locked": False, "realized_pnl": 0.0, "trade_count": 0,
-        "wins": 0, "losses": 0, "last_candle_time": None, "last_event": "STARTED",
+        "wins": 0, "losses": 0, "daily_entry_count": 0, "daily_wins": 0,
+        "daily_losses": 0, "daily_trade_stop": False,
+        "last_candle_time": None, "last_event": "STARTED",
         "updated_at": None
     }
 
@@ -91,6 +111,10 @@ def load_state(path=STATE_PATH):
         raise ValueError("Paper state file is invalid; refusing to reset account state")
     if float(state["cash"]) < 0:
         raise ValueError("Paper state cash cannot be negative")
+    state.setdefault("daily_entry_count", 0)
+    state.setdefault("daily_wins", 0)
+    state.setdefault("daily_losses", 0)
+    state.setdefault("daily_trade_stop", False)
     return state
 
 def save_state(state, path=STATE_PATH):
@@ -119,6 +143,13 @@ def _close_position(state, raw_price, reason):
     state["realized_pnl"] += pnl
     state["trade_count"] += 1
     state["wins" if pnl > 0 else "losses"] += 1
+    if pnl > 0:
+        state["daily_wins"] = int(state.get("daily_wins", 0)) + 1
+        state["daily_trade_stop"] = True
+    else:
+        state["daily_losses"] = int(state.get("daily_losses", 0)) + 1
+        if int(state.get("daily_entry_count", 0)) >= 2:
+            state["daily_trade_stop"] = True
     state["position"] = None
     return {"event": "PAPER_EXIT", "reason": reason, "fill": round(exit_fill, 8),
             "net_pnl": round(pnl, 8), "cash": round(state["cash"], 8)}
@@ -135,15 +166,20 @@ def process_closed_candle(state, hourly, fifteen, five, mark_price,
     if state.get("last_candle_time") is not None and candle_time < int(state["last_candle_time"]):
         raise ValueError("Received stale candle older than persisted state")
     close = float(candle[4])
-    day = utc_day(candle_time)
+    candle_close_time = candle_time + 300_000
+    day = trading_day(candle_close_time)
 
-    # At UTC rollover, close at the previous session's last stored 5m close.
+    # At Pakistan-local midnight, close at the previous session's last stored 5m close.
     if state.get("day") is not None and day != state["day"]:
         if state.get("position"):
-            _close_position(state, float(state.get("last_candle_close", close)), "utc_day_end")
+            _close_position(state, float(state.get("last_candle_close", close)), "pk_day_end")
         state["day"] = day
         state["day_start_equity"] = equity(state, close)
         state["daily_locked"] = False
+        state["daily_entry_count"] = 0
+        state["daily_wins"] = 0
+        state["daily_losses"] = 0
+        state["daily_trade_stop"] = False
     elif state.get("day") is None:
         state["day"] = day
         state["day_start_equity"] = equity(state, close)
@@ -169,7 +205,10 @@ def process_closed_candle(state, hourly, fifteen, five, mark_price,
         if decision.get("action") == "EXIT":
             return _close_position(state, mark_price, decision.get("reason", "strategy_exit"))
 
-    if state.get("position") is None and allow_entries and not state["daily_locked"]:
+    if (state.get("position") is None and allow_entries and not state["daily_locked"]
+            and not state.get("daily_trade_stop", False)
+            and int(state.get("daily_entry_count", 0)) < 2
+            and entry_session_open(candle_close_time)):
         decision = evaluate_day_setup(hourly, fifteen, five)
         atr_value = float(decision.get("atr") or 0.0)
         if decision.get("action") == "BUY" and atr_value > 0:
@@ -185,6 +224,7 @@ def process_closed_candle(state, hourly, fifteen, five, mark_price,
             if qty > 0 and entry_cost <= state["cash"]:
                 state["cash"] -= entry_cost
                 target = raw_entry + STOP_ATR_MULTIPLE * REWARD_RISK * atr_value
+                state["daily_entry_count"] = int(state.get("daily_entry_count", 0)) + 1
                 state["position"] = {
                     "qty": qty, "entry_fill": entry_fill, "entry_cost": entry_cost,
                     "stop": stop, "target": target, "opened_at": candle_time,
@@ -194,8 +234,11 @@ def process_closed_candle(state, hourly, fifteen, five, mark_price,
                 return {"event": "PAPER_BUY", "fill": round(entry_fill, 8),
                         "qty": round(qty, 8), "stop": round(stop, 8),
                         "target": round(target, 8), "fee": round(entry_fee, 8)}
-    state["last_event"] = "KILL_SWITCH_ENTRIES_DISABLED" if not allow_entries else (
-        "DAILY_LOSS_LOCK" if state["daily_locked"] else "HOLD")
+    if state.get("daily_trade_stop", False) or int(state.get("daily_entry_count", 0)) >= 2:
+        state["last_event"] = "DAILY_TRADE_LIMIT_REACHED"
+    else:
+        state["last_event"] = "KILL_SWITCH_ENTRIES_DISABLED" if not allow_entries else (
+            "DAILY_LOSS_LOCK" if state["daily_locked"] else "HOLD")
     return {"event": state["last_event"]}
 
 def write_health(state, status, error=None, path=HEALTH_PATH):
@@ -215,12 +258,25 @@ def write_health(state, status, error=None, path=HEALTH_PATH):
         os.fsync(handle.fileno())
     os.replace(temp, path)
 
+def validate_fresh_5m_candles(five, now_ms, max_age_ms=15 * 60_000):
+    """Fail closed if the latest completed 5m market candle is too old."""
+    if not five:
+        raise RuntimeError("No closed 5m candles available")
+    latest_close_ms = int(five[-1][0]) + 300_000
+    age_ms = int(now_ms) - latest_close_ms
+    if age_ms < 0:
+        raise RuntimeError("Latest 5m candle close is in the future")
+    if age_ms > max_age_ms:
+        raise RuntimeError(
+            f"Stale 5m market data: latest close is {age_ms // 60_000} minutes old"
+        )
+    return age_ms
+
 def run_once():
     hourly = fetch_closed_candles(interval="1h", limit=250)
     fifteen = fetch_closed_candles(interval="15m", limit=120)
     five = fetch_closed_candles(interval="5m", limit=100)
-    if not five:
-        raise RuntimeError("Binance returned no closed 5m candles")
+    validate_fresh_5m_candles(five, int(time.time() * 1000))
     mark = fetch_mark_price()
     state = load_state()
     event = process_closed_candle(state, hourly, fifteen, five, mark,

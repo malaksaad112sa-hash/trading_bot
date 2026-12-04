@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from tradenuro.day_paper_service import (
     default_state, load_state, save_state, process_closed_candle,
-    kill_switch_active, fetch_closed_candles
+    kill_switch_active, fetch_closed_candles, validate_fresh_5m_candles
 )
 
 def candles(n, interval, start=0, price=100.0):
@@ -75,6 +75,21 @@ class DayPaperServiceTests(unittest.TestCase):
         self.assertEqual(event["event"], "PAPER_EXIT")
         self.assertEqual(event["reason"], "stop_loss")
         self.assertIsNone(state["position"])
+
+    def test_freshness_guard_accepts_recent_closed_candle(self):
+        latest = [[1_000_000, 100, 101, 99, 100, 10]]
+        age = validate_fresh_5m_candles(latest, 1_000_000 + 300_000 + 600_000)
+        self.assertEqual(age, 600_000)
+
+    def test_freshness_guard_rejects_stale_market_data(self):
+        latest = [[1_000_000, 100, 101, 99, 100, 10]]
+        with self.assertRaisesRegex(RuntimeError, "Stale 5m market data"):
+            validate_fresh_5m_candles(latest, 1_000_000 + 300_000 + 16 * 60_000)
+
+    def test_freshness_guard_rejects_future_candle(self):
+        latest = [[1_000_000, 100, 101, 99, 100, 10]]
+        with self.assertRaisesRegex(RuntimeError, "future"):
+            validate_fresh_5m_candles(latest, 1_000_000 + 299_999)
 
     def test_unclosed_candle_is_excluded(self):
         raw = [

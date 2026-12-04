@@ -8,6 +8,7 @@ on:
   push:
     branches:
       - "foundation/testnet-first"
+      - "foundation/daily-loss-retry"
     paths:
       - "tradenuro/**"
       - "tests/**"

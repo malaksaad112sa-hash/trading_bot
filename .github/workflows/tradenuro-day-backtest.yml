@@ -8,7 +8,7 @@ on:
         required: true
         default: "90"
   push:
-    branches: ["foundation/testnet-first"]
+    branches: ["foundation/testnet-first", "foundation/daily-loss-retry"]
     paths:
       - "tradenuro/day_backtest.py"
       - "tradenuro/day_strategy.py"
@@ -26,13 +26,13 @@ jobs:
           python-version: "3.12"
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
-      - name: Run 90-day multi-timeframe paper backtest
+      - name: Compare all 24 one-hour PKT sessions using 90-day multi-timeframe paper backtests
         run: |
           DAYS="${{ github.event.inputs.days || '90' }}"
-          python -m tradenuro.day_backtest --symbol BTCUSDT --days "$DAYS" --cash 100 --output tradenuro_day_backtest.json
+          python -m tradenuro.day_backtest --symbol BTCUSDT --days "$DAYS" --cash 100 --compare-hours --output tradenuro_hourly_session_comparison.json
       - name: Upload research report
         uses: actions/upload-artifact@v4
         with:
           name: tradenuro-day-backtest-report
-          path: tradenuro_day_backtest.json
+          path: tradenuro_hourly_session_comparison.json
           if-no-files-found: error
