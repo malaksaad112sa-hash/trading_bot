@@ -9,6 +9,7 @@ on:
     branches:
       - "foundation/testnet-first"
       - "foundation/daily-loss-retry"
+      - "main"
     paths:
       - "tradenuro/**"
       - "tests/**"
