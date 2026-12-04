@@ -85,6 +85,25 @@ class DayPaperServiceTests(unittest.TestCase):
             got = fetch_closed_candles(interval="5m", now_ms=500000)
         self.assertEqual([row[0] for row in got], [0])
 
+
+    def test_kraken_public_ohlc_is_normalized_and_closed_only(self):
+        raw = {"error": [], "result": {"XXBTZUSDT": [
+            [0, "100", "101", "99", "100", "99.5", "10", 5],
+            [300, "100", "101", "99", "100", "99.5", "12", 6],
+        ], "last": 600}}
+        with patch("tradenuro.day_paper_service.DATA_PROVIDER", "kraken"), \
+             patch("tradenuro.day_paper_service._request_json", return_value=raw):
+            got = fetch_closed_candles(interval="5m", now_ms=500000)
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0], [0, 100.0, 101.0, 99.0, 100.0, 10.0])
+
+    def test_kraken_ticker_reads_last_trade_price(self):
+        payload = {"error": [], "result": {"XXBTZUSDT": {"c": ["98765.4", "1.0"]}}}
+        with patch("tradenuro.day_paper_service.DATA_PROVIDER", "kraken"), \
+             patch("tradenuro.day_paper_service._request_json", return_value=payload):
+            from tradenuro.day_paper_service import fetch_mark_price
+            self.assertEqual(fetch_mark_price(), 98765.4)
+
     def test_state_corruption_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "bad.json"
