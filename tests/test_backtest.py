@@ -1,5 +1,5 @@
 import unittest
-from tradenuro.backtest import run_backtest, _signal, _indicators
+from tradenuro.backtest import run_backtest, walk_forward_report, _signal, _indicators
 
 def rising_candles(n=360):
     rows=[]
@@ -37,6 +37,12 @@ class BacktestTests(unittest.TestCase):
     def test_invalid_cash_rejected(self):
         with self.assertRaises(ValueError):
             run_backtest(rising_candles(),0)
+
+    def test_chronological_holdout_is_reported(self):
+        report=walk_forward_report(rising_candles(900))
+        self.assertTrue(report["available"])
+        self.assertGreater(report["test_candles_including_warmup"],220)
+        self.assertIn("test_max_drawdown_pct",report)
 
 if __name__ == "__main__":
     unittest.main()
