@@ -37,3 +37,10 @@ python -m unittest discover -s tests -v
 - Paper mode is mandatory. No API keys, authenticated endpoints, or live order methods are included in this milestone.
 - Risk budget is 0.5% equity per trade; max notional 25%; daily loss lock 2%.
 - Live trading remains disabled. Backtests and paper results do not guarantee future performance.
+
+
+## User-selected daily execution rules (paper-only)
+- Daily rule: first completed trade decides whether a second attempt is allowed. A net loss (after simulated fees and slippage) permits exactly one second attempt; a win or breakeven ends entries for that Pakistan calendar day. No more than two entries per Pakistan day.
+- Session: exactly one configurable 60-minute window in Pakistan Standard Time (PKT, UTC+5), set with `TRADENURO_SESSION_START_PK=HH:MM`. The service fails closed and will not open new positions if this variable is missing or invalid. Existing paper positions continue to be managed outside the entry window; daily rollover uses Pakistan midnight.
+- Example configuration only: `TRADENURO_SESSION_START_PK=10:00` means 10:00–10:59 PKT. Choose the actual start time before enabling paper entries.
+- Tests: `tests/test_day_paper_service.py` covers the loss-only second attempt, the one-hour session boundary, fail-closed behavior, and PKT day boundary.
