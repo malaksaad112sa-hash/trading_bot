@@ -30,6 +30,12 @@ class DayBacktestTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Invalid OHLCV"):
             run_day_backtest(h, m15, m5)
 
+    def test_rejects_non_finite_ohlcv(self):
+        h, m15, m5 = self.inputs()
+        m5[20][4] = float("nan")
+        with self.assertRaisesRegex(ValueError, "Non-finite OHLCV"):
+            run_day_backtest(h, m15, m5)
+
     def test_flat_hold_strategy_has_no_trades_and_is_paper_only(self):
         h, m15, m5 = self.inputs()
         with patch("tradenuro.day_backtest.evaluate_day_setup", return_value={"action": "HOLD"}):
