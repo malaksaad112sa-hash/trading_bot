@@ -334,8 +334,7 @@ def run_once():
     hourly = fetch_closed_candles(interval="1h", limit=250)
     fifteen = fetch_closed_candles(interval="15m", limit=120)
     five = fetch_closed_candles(interval="5m", limit=100)
-    if not five:
-        raise RuntimeError("Binance returned no closed 5m candles")
+    validate_fresh_5m_candles(five, int(time.time() * 1000))
     mark = fetch_mark_price()
     state = load_state()
     event = process_closed_candle(state, hourly, fifteen, five, mark,
