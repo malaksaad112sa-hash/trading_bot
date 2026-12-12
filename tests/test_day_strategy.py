@@ -40,6 +40,19 @@ class DayStrategyTests(unittest.TestCase):
         self.assertNotEqual(result.get("reason"), "invalid_or_unsorted_candles")
         self.assertNotEqual(result.get("action"), "BUY")
 
+    def test_rejects_impossible_ohlc_values(self):
+        h, m15, m5 = self.make_inputs()
+        m5[-1][2] = m5[-1][1] - 1.0
+        result = evaluate_day_setup(h, m15, m5)
+        self.assertEqual(result["action"], "HOLD")
+        self.assertEqual(result["reason"], "invalid_or_unsorted_candles")
+
+    def test_rejects_non_finite_volume(self):
+        h, m15, m5 = self.make_inputs()
+        m5[-1][5] = float("nan")
+        result = evaluate_day_setup(h, m15, m5)
+        self.assertEqual(result["reason"], "invalid_or_unsorted_candles")
+
     def test_returns_only_supported_actions(self):
         h, m15, m5 = self.make_inputs()
         self.assertIn(evaluate_day_setup(h, m15, m5)["action"],

@@ -5,6 +5,8 @@
 Latest 90-day BTCUSDT test: 68 trades, final equity 95.096 USDT from 100 (-4.904%), max drawdown 5.614%, win rate 25%, profit factor 0.388. The chronological holdout returned -1.73% across 11 trades with 0.097 profit factor. This is not approved for live trading; relative outperformance in a falling market is not proof of positive expectancy.
 
 ## Continuous live-market paper service
+- GitHub Actions scanner persists its paper account JSON and health report on the separate `tradenuro-paper-state` branch; missing or invalid state fails closed instead of resetting the account. The workflow requires repository contents write permission and saves state only after a successful scan.
+- GitHub scheduled runs execute only from the default branch; feature-branch push runs validate the workflow but do not activate the recurring schedule. Review PR #3 before merging.
 - Run `python -m tradenuro.day_paper_service`; uses public Binance market-data endpoints only, no API keys or order endpoints.
 - Polls closed 1h/15m/5m candles and a public ticker. Simulated fills use the ticker after a newly closed 5m signal.
 - 100 USDT virtual cash, 0.5% risk budget, 25% notional cap, 2% daily loss lock, 0.10% fee and 0.05% adverse slippage per side.
@@ -37,3 +39,10 @@ python -m unittest discover -s tests -v
 - Paper mode is mandatory. No API keys, authenticated endpoints, or live order methods are included in this milestone.
 - Risk budget is 0.5% equity per trade; max notional 25%; daily loss lock 2%.
 - Live trading remains disabled. Backtests and paper results do not guarantee future performance.
+
+
+## User-selected daily execution rules (paper-only)
+- Daily rule: first completed trade decides whether a second attempt is allowed. A net loss (after simulated fees and slippage) permits exactly one second attempt; a win or breakeven ends entries for that Pakistan calendar day. No more than two entries per Pakistan day.
+- Session: exactly one configurable 60-minute window in Pakistan Standard Time (PKT, UTC+5), set with `TRADENURO_SESSION_START_PK=HH:MM`. The service fails closed and will not open new positions if this variable is missing or invalid. Existing paper positions continue to be managed outside the entry window; daily rollover uses Pakistan midnight.
+- Example configuration only: `TRADENURO_SESSION_START_PK=10:00` means 10:00–10:59 PKT. Choose the actual start time before enabling paper entries.
+- Tests: `tests/test_day_paper_service.py` covers the loss-only second attempt, the one-hour session boundary, fail-closed behavior, and PKT day boundary.
