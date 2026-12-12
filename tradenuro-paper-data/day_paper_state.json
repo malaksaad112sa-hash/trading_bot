@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "symbol": "BTCUSDT",
+  "cash": 100,
+  "position": null,
+  "day": null,
+  "day_start_equity": 100,
+  "daily_locked": false,
+  "realized_pnl": 0,
+  "trade_count": 0,
+  "day_entry_count": 0,
+  "first_trade_net_pnl": null,
+  "wins": 0,
+  "losses": 0,
+  "last_candle_time": null,
+  "last_event": "INITIALIZED_PAPER_ONLY",
+  "updated_at": null
+}
