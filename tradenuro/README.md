@@ -1,48 +1,56 @@
-# TradeNuro AI — paper-only research foundation
+# TradeNuro AI — paper-only research
 
-## Current milestone: multi-timeframe day-trading research
+**Live execution is not implemented. This package cannot submit exchange orders.**
 
-Latest 90-day BTCUSDT test: 68 trades, final equity 95.096 USDT from 100 (-4.904%), max drawdown 5.614%, win rate 25%, profit factor 0.388. The chronological holdout returned -1.73% across 11 trades with 0.097 profit factor. This is not approved for live trading; relative outperformance in a falling market is not proof of positive expectancy.
+## Current evidence
 
-## Continuous live-market paper service
-- GitHub Actions scanner persists its paper account JSON and health report on the separate `tradenuro-paper-state` branch; missing or invalid state fails closed instead of resetting the account. The workflow requires repository contents write permission and saves state only after a successful scan.
-- GitHub scheduled runs execute only from the default branch; feature-branch push runs validate the workflow but do not activate the recurring schedule. Review PR #3 before merging.
-- Run `python -m tradenuro.day_paper_service`; uses public Binance market-data endpoints only, no API keys or order endpoints.
-- Polls closed 1h/15m/5m candles and a public ticker. Simulated fills use the ticker after a newly closed 5m signal.
-- 100 USDT virtual cash, 0.5% risk budget, 25% notional cap, 2% daily loss lock, 0.10% fee and 0.05% adverse slippage per side.
-- Atomic persistent state, duplicate-candle protection, bounded retry backoff, heartbeat, UTC rollover close, stop-first intrabar handling.
-- Kill switch: `TRADENURO_KILL_SWITCH=1` or create configured kill-switch file. Blocks new entries while managing open paper exits.
-- Docker: `docker compose -f docker-compose.paper.yml up -d --build`; deployment notes in `deploy/PAPER_SERVICE.md`.
-- Independent long-only Spot strategy: 1h trend regime, 15m breakout/EMA20 pullback, and 5m confirmation.
-- The strategy filters higher-timeframe candles by close time; unfinished candles cannot influence a signal.
-- Historical simulator: `python -m tradenuro.day_backtest --symbol BTCUSDT --days 90 --cash 100`.
-- Simulator uses next-5m-open fills, 0.10% fees and 0.05% adverse slippage per side, ATR stop at 2x, 2R target, conservative stop-first intrabar handling, daily loss lock and UTC end-of-day liquidation.
-- Chronological 70/30 holdout report uses 60 hours of prior data for indicators only; warm-up candles are not traded.
-- GitHub Actions stores the JSON report as `tradenuro-day-backtest-report`.
+The latest 90-day day-strategy report using the configured 21:00–22:00 PKT session and the daily attempt rule recorded one completed trade, -0.113% net return, and zero trades in the chronological holdout. That sample is far too small to establish an edge. Earlier strategy tests were also negative after fees and slippage (90-day 15m: -3.67%; 365-day 1h: -3.944%). Do not advance this strategy to real-money execution.
 
-## Strategy rules
-- **1h regime:** EMA20 above EMA50 and price above EMA50.
-- **15m setups:** 20-candle high breakout with 1.3x volume, or EMA20 pullback/reclaim with at least average volume.
-- **5m confirmation:** close above the previous three 5m highs.
-- **Volatility:** 15m ATR/price between 0.15% and 2%.
-- Long-only; no leverage, no shorting, no overnight positions.
+## Paper configuration
 
-## Research interpretation
-Passing unit tests validates software behavior, not profitability. Evaluate the held-out segment after realistic costs. A strategy should not advance if holdout results are negative after costs, materially underperform buy-and-hold without a drawdown benefit, have too few trades for inference, or show unstable profit factor. No optimization on the holdout segment.
+- BTCUSDT Spot, long-only; no leverage.
+- Kraken public BTC/USDT (XBT/USDT) market data is used by the hosted paper scanner as a proxy because Binance public endpoints returned HTTP 451 on the GitHub runner.
+- Entry window: 21:00–22:00 Pakistan Standard Time. Entries require the completed 5m candle's close time to be inside the window.
+- Virtual cash: 100 USDT.
+- Risk budget: 0.5% equity per trade; 25% maximum notional; 2% daily equity-loss lock.
+- Simulated costs: 0.10% fee and 0.05% adverse slippage per side.
+- Daily attempt policy: first entry allowed; second only after the first trade closes at a strictly negative net P&L; no more than two entries per PKT day. A win or breakeven stops entries for the day.
+- Open positions remain managed outside the entry window and are liquidated at PKT midnight.
 
-## Tests
+## Components
+
+- `day_strategy.py`: 1h trend regime, 15m breakout/EMA20 pullback, 5m confirmation; unfinished or malformed candles are rejected.
+- `day_paper_service.py`: simulated execution, state validation, kill switch, stale-feed rejection, daily counters, and atomic persistence.
+- `day_backtest.py`: historical simulator with the same PKT session, daily attempt policy, and stop/target-first exit ordering.
+- `session_rules.py`: PKT date, session, and daily entry rules.
+
+## Run tests
+
 ```bash
 python -m unittest discover -s tests -v
 ```
 
+## Run a single paper scan
+
+```bash
+TRADENURO_DATA_PROVIDER=kraken \
+TRADENURO_SESSION_START_PK=21:00 \
+python -c "from tradenuro.day_paper_service import run_once; run_once()"
+```
+
+For continuous local paper polling, use `docker compose -f docker-compose.paper.yml up -d --build`. GitHub Actions is a periodic scanner, not a continuously running trading host.
+
+## Historical research
+
+```bash
+TRADENURO_SESSION_START_PK=21:00 \
+python -m tradenuro.day_backtest --symbol BTCUSDT --days 90 --cash 100
+```
+
+Use a chronological holdout and realistic costs. A successful workflow or unit-test suite validates code behavior only; it does not prove profitability.
+
 ## Safety
-- Paper mode is mandatory. No API keys, authenticated endpoints, or live order methods are included in this milestone.
-- Risk budget is 0.5% equity per trade; max notional 25%; daily loss lock 2%.
-- Live trading remains disabled. Backtests and paper results do not guarantee future performance.
 
-
-## User-selected daily execution rules (paper-only)
-- Daily rule: first completed trade decides whether a second attempt is allowed. A net loss (after simulated fees and slippage) permits exactly one second attempt; a win or breakeven ends entries for that Pakistan calendar day. No more than two entries per Pakistan day.
-- Session: exactly one configurable 60-minute window in Pakistan Standard Time (PKT, UTC+5), set with `TRADENURO_SESSION_START_PK=HH:MM`. The service fails closed and will not open new positions if this variable is missing or invalid. Existing paper positions continue to be managed outside the entry window; daily rollover uses Pakistan midnight.
-- Example configuration only: `TRADENURO_SESSION_START_PK=10:00` means 10:00–10:59 PKT. Choose the actual start time before enabling paper entries.
-- Tests: `tests/test_day_paper_service.py` covers the loss-only second attempt, the one-hour session boundary, fail-closed behavior, and PKT day boundary.
+- No exchange API keys, authenticated order endpoints, or live order executor are included.
+- The legacy root `main.py` is an old in-memory paper demo; it is not this service and is not live trading software.
+- Do not merge or enable live mode on the basis of the current results.
