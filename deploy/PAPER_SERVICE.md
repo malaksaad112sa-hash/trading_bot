@@ -1,10 +1,10 @@
 # TradeNuro continuous paper service
 
-This process polls **public Binance Spot market data** for BTCUSDT (1h/15m/5m) and simulates trades only. It does not need Binance credentials and contains no authenticated order endpoint.
+This process polls **Kraken public BTC/USDT market data** (Kraken pair alias XBTUSDT) for 1h/15m/5m candles and simulates BTCUSDT paper trades. The GitHub-hosted runner received HTTP 451 from Binance's public API, so Kraken is used as a market-data proxy for the same BTC/USDT instrument. This does not execute trades on either exchange and requires no API credentials.
 
 ## Run with Docker Compose
 
-The compose configuration defaults to a one-hour entry window of **21:00–22:00 Pakistan Standard Time (PKT)**. This is an initial research window, not a proven profitable time; evaluate it against other windows using paper results.
+The compose configuration defaults to Kraken public BTC/USDT data and a one-hour entry window of **21:00–22:00 Pakistan Standard Time (PKT)**. This is an initial research window, not a proven profitable time; evaluate it against other windows using paper results.
 
 From the repository root on an always-on Linux host with Docker Compose installed:
 
@@ -37,4 +37,4 @@ For a one-off local run: `python -m tradenuro.day_paper_service`.
 
 ## Safety and limitations
 
-This service is PAPER_ONLY. No live order execution exists in this module. The kill switch blocks new entries; it does not intentionally abandon open paper positions. A persistent host is required for continuous operation. GitHub Actions is not a 24/7 runtime. Never store Binance trading keys in this service.
+This service is PAPER_ONLY. Kraken data is a BTC/USDT market-data proxy; it does not connect to Binance authenticated endpoints. No live order execution exists in this module. The kill switch blocks new entries; it does not intentionally abandon open paper positions. A persistent host is required for continuous operation. GitHub Actions is not a 24/7 runtime. Never store Binance trading keys in this service.
