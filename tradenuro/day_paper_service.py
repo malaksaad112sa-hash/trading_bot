@@ -87,12 +87,13 @@ def load_state(path=STATE_PATH):
         return default_state()
     with path.open("r", encoding="utf-8") as handle:
         state = json.load(handle)
-    required = {"schema_version", "cash", "position", "day", "day_start_equity",
-                "daily_locked", "realized_pnl", "trade_count", "last_candle_time"}
+    required = set(default_state())
     if not required.issubset(state) or state["schema_version"] != 1:
         raise ValueError("Paper state file is invalid; refusing to reset account state")
-    if float(state["cash"]) < 0:
-        raise ValueError("Paper state cash cannot be negative")
+    if state["symbol"] != SYMBOL:
+        raise ValueError("Paper state symbol mismatch; refusing to use another account")
+    if not __import__("math").isfinite(float(state["cash"])) or float(state["cash"]) < 0:
+        raise ValueError("Paper state cash must be finite and non-negative")
     return state
 
 def save_state(state, path=STATE_PATH):
