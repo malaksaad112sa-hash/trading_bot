@@ -135,5 +135,60 @@ class DayPaperServiceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_state(path)
 
+    def test_end_to_end_second_attempt_only_after_first_trade_loss(self):
+        h, m15, m5 = self.inputs()
+        state = default_state()
+        m5[-1][0] = 1_000_000
+        with patch("tradenuro.day_paper_service.evaluate_day_setup",
+                   return_value={"action": "BUY", "atr": 1.0, "setup": "test"}):
+            first = process_closed_candle(state, h, m15, m5, 100.0)
+            self.assertEqual(first["event"], "PAPER_BUY")
+            self.assertEqual(state["day_entry_count"], 1)
+
+            m5[-1][0] += 300_000
+            m5[-1][3] = 97.5
+            m5[-1][4] = 98.0
+            loss = process_closed_candle(state, h, m15, m5, 98.0)
+            self.assertEqual(loss["event"], "PAPER_EXIT")
+            self.assertLess(state["first_trade_net_pnl"], 0)
+
+            m5[-1][0] += 300_000
+            m5[-1][3] = 98.1
+            m5[-1][2] = 99.0
+            m5[-1][4] = 98.5
+            second = process_closed_candle(state, h, m15, m5, 98.5)
+            self.assertEqual(second["event"], "PAPER_BUY")
+            self.assertEqual(state["day_entry_count"], 2)
+
+            m5[-1][0] += 300_000
+            m5[-1][4] = 98.6
+            third = process_closed_candle(state, h, m15, m5, 98.6)
+            self.assertNotEqual(third["event"], "PAPER_BUY")
+            self.assertEqual(state["day_entry_count"], 2)
+
+    def test_end_to_end_first_trade_win_blocks_second_attempt(self):
+        h, m15, m5 = self.inputs()
+        state = default_state()
+        m5[-1][0] = 2_000_000
+        with patch("tradenuro.day_paper_service.evaluate_day_setup",
+                   return_value={"action": "BUY", "atr": 1.0, "setup": "test"}):
+            first = process_closed_candle(state, h, m15, m5, 100.0)
+            self.assertEqual(first["event"], "PAPER_BUY")
+
+            m5[-1][0] += 300_000
+            m5[-1][2] = 105.0
+            m5[-1][4] = 104.0
+            win = process_closed_candle(state, h, m15, m5, 104.0)
+            self.assertEqual(win["event"], "PAPER_EXIT")
+            self.assertGreater(state["first_trade_net_pnl"], 0)
+
+            m5[-1][0] += 300_000
+            m5[-1][2] = 101.0
+            m5[-1][3] = 98.0
+            m5[-1][4] = 100.0
+            blocked = process_closed_candle(state, h, m15, m5, 100.0)
+            self.assertNotEqual(blocked["event"], "PAPER_BUY")
+            self.assertEqual(state["day_entry_count"], 1)
+
 if __name__ == "__main__":
     unittest.main()
