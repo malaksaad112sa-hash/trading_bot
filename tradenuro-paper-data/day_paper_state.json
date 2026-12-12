@@ -12,9 +12,13 @@
   "first_trade_net_pnl": null,
   "wins": 0,
   "losses": 0,
-  "last_candle_time": 1797104700000,
+  "last_candle_time": 1797105000000,
   "last_event": "OUTSIDE_SESSION",
-  "updated_at": "2026-12-12T19:51:39.238188+00:00",
-  "last_candle_close": 47777.9,
-  "last_mark": 47768.4
+  "updated_at": "2026-12-12T19:59:14.024716+00:00",
+  "last_candle_close": 47792.3,
+  "last_mark": 47798.3,
+  "daily_entry_count": 0,
+  "daily_wins": 0,
+  "daily_losses": 0,
+  "daily_trade_stop": false
 }
