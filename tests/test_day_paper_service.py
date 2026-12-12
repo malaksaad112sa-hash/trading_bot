@@ -175,8 +175,9 @@ class DayPaperServiceTests(unittest.TestCase):
     def test_end_to_end_second_attempt_only_after_first_trade_loss(self):
         h, m15, m5 = self.inputs()
         state = default_state()
-        m5[-1][0] = 1_000_000
-        with patch("tradenuro.day_paper_service.evaluate_day_setup",
+        m5[-1][0] = int(datetime(2026, 12, 4, 15, 55, tzinfo=timezone.utc).timestamp() * 1000)
+        with patch.dict("os.environ", {"TRADENURO_SESSION_START_PK": "21:00"}), \
+             patch("tradenuro.day_paper_service.evaluate_day_setup",
                    return_value={"action": "BUY", "atr": 1.0, "setup": "test"}):
             first = process_closed_candle(state, h, m15, m5, 100.0)
             self.assertEqual(first["event"], "PAPER_BUY")
@@ -206,8 +207,9 @@ class DayPaperServiceTests(unittest.TestCase):
     def test_end_to_end_first_trade_win_blocks_second_attempt(self):
         h, m15, m5 = self.inputs()
         state = default_state()
-        m5[-1][0] = 2_000_000
-        with patch("tradenuro.day_paper_service.evaluate_day_setup",
+        m5[-1][0] = int(datetime(2026, 12, 4, 15, 55, tzinfo=timezone.utc).timestamp() * 1000)
+        with patch.dict("os.environ", {"TRADENURO_SESSION_START_PK": "21:00"}), \
+             patch("tradenuro.day_paper_service.evaluate_day_setup",
                    return_value={"action": "BUY", "atr": 1.0, "setup": "test"}):
             first = process_closed_candle(state, h, m15, m5, 100.0)
             self.assertEqual(first["event"], "PAPER_BUY")
