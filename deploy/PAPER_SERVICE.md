@@ -38,3 +38,12 @@ For a one-off local run: `python -m tradenuro.day_paper_service`.
 ## Safety and limitations
 
 This service is PAPER_ONLY. Kraken data is a BTC/USDT market-data proxy; it does not connect to Binance authenticated endpoints. No live order execution exists in this module. The kill switch blocks new entries; it does not intentionally abandon open paper positions. A persistent host is required for continuous operation. GitHub Actions is not a 24/7 runtime. Never store Binance trading keys in this service.
+
+
+## GitHub Actions paper scanner
+
+The scheduled scanner uses the dedicated `tradenuro-paper-state` branch as its durable account store. The JSON account file, latest health report, and optional `KILL_SWITCH` file are restored before each scan and committed back only after a successful scan. The workflow validates the state schema and BTCUSDT symbol before running; if the state branch or state file cannot be read, the job fails rather than creating a fresh account. The scanner also keeps a 30-day run artifact for diagnostics.
+
+Required repository setting: the workflow's `GITHUB_TOKEN` must be allowed to write repository contents. The workflow declares `permissions: contents: write`. Do not delete or manually reset the state file while a paper position is open. To pause new entries, add `tradenuro-paper-data/KILL_SWITCH` to the `tradenuro-paper-state` branch; remove it to resume. The state branch is separate from code and is not a substitute for an independently backed-up trading ledger.
+
+Important GitHub limitation: scheduled workflows execute only from the repository's default branch. The feature-branch workflow can be validated with push runs, but recurring scheduled scans will not start until the reviewed code is merged into the default branch. Do not merge until the PR is reviewed. GitHub Actions is a periodic scanner, not a continuously running 24/7 process.
