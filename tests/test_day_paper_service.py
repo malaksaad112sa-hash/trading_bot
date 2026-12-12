@@ -9,7 +9,7 @@ from datetime import datetime, timezone, timedelta
 
 from tradenuro.day_paper_service import (
     default_state, load_state, save_state, process_closed_candle,
-    kill_switch_active, fetch_closed_candles
+    kill_switch_active, fetch_closed_candles, validate_fresh_5m_candles
 )
 
 def candles(n, interval, start=0, price=100.0):
@@ -109,6 +109,14 @@ class DayPaperServiceTests(unittest.TestCase):
             got = fetch_closed_candles(interval="5m", now_ms=500000)
         self.assertEqual([row[0] for row in got], [0])
 
+
+    def test_stale_5m_market_data_fails_closed(self):
+        with self.assertRaisesRegex(RuntimeError, "Stale 5m market data"):
+            validate_fresh_5m_candles([[0, 100, 101, 99, 100, 1]], 20 * 60_000)
+
+    def test_future_5m_candle_fails_closed(self):
+        with self.assertRaisesRegex(RuntimeError, "in the future"):
+            validate_fresh_5m_candles([[1_000_000, 100, 101, 99, 100, 1]], 1_100_000)
 
     def test_kraken_public_ohlc_is_normalized_and_closed_only(self):
         raw = {"error": [], "result": {"XXBTZUSDT": [
