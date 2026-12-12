@@ -135,6 +135,16 @@ class DayPaperServiceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_state(path)
 
+
+    def test_state_symbol_mismatch_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "wrong-symbol.json"
+            state = default_state()
+            state["symbol"] = "ETHUSDT"
+            path.write_text(json.dumps(state), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "symbol mismatch"):
+                load_state(path)
+
     def test_end_to_end_second_attempt_only_after_first_trade_loss(self):
         h, m15, m5 = self.inputs()
         state = default_state()
