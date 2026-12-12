@@ -3,6 +3,8 @@ import argparse
 import json
 from datetime import datetime, timezone
 
+from .session_rules import pakistan_day, session_window_open, entry_allowed
+
 from .backtest import FEE_RATE, SLIPPAGE_RATE, fetch_history
 from .day_strategy import evaluate_day_setup
 
@@ -50,7 +52,7 @@ def _validate_series(candles, interval_ms, label):
 
 
 def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
-                     trade_start_at_ms=None):
+                     trade_start_at_ms=None, session_start_pk=None):
     """Evaluate after each closed 5m candle; execute at the next 5m open.
 
     A trade is never carried over UTC midnight. The test window may use older
@@ -66,6 +68,9 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
 
     cash, position = float(starting_cash), None
     day_key, day_start_equity, locked = None, float(starting_cash), False
+    day_entry_count, first_trade_net_pnl = 0, None
+    daily_entries = {}
+    session_start_pk = session_start_pk or __import__("os").getenv("TRADENURO_SESSION_START_PK", "21:00")
     trades, equity_curve, entries = [], [], 0
     skipped_warmup = 0
     hourly_ptr = 0
@@ -76,16 +81,19 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
         execution_candle = five_minute[i]
         signal_time = int(signal_candle[0]) + 300_000
         open_time, open_price, high, low, close = execution_candle[:5]
-        current_day = datetime.fromtimestamp(open_time / 1000, timezone.utc).date().isoformat()
+        current_day = pakistan_day(int(open_time))
 
         if current_day != day_key:
             if position is not None:
-                # Defensive overnight close; normally the prior day's final bar closes it.
-                cash, _ = _close_position(cash, position, open_price, trades)
+                # Defensive close at the prior PKT day's last observed close.
+                cash, pnl = _close_position(cash, position, float(five_minute[i - 1][4]), trades)
+                if day_entry_count == 1 and first_trade_net_pnl is None:
+                    first_trade_net_pnl = pnl
                 position = None
             day_key = current_day
             day_start_equity = cash
             locked = False
+            day_entry_count, first_trade_net_pnl = 0, None
 
         if trade_start_at_ms is not None and int(open_time) < trade_start_at_ms:
             skipped_warmup += 1
@@ -105,15 +113,14 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
         history5 = five_minute[max(0, i - 30):i]
         signal = evaluate_day_setup(history1h, history15, history5)
         action = signal.get("action", "HOLD")
+        session_open = session_window_open(
+            datetime.fromtimestamp(signal_time / 1000, timezone.utc), session_start_pk
+        )
         atr_value = float(signal.get("atr") or 0.0)
 
         had_position_at_open = position is not None
-        if position is not None and action == "EXIT":
-            cash, _ = _close_position(cash, position, open_price, trades)
-            position = None
-        elif position is not None:
-            # Gap-through exits use the worse opening price. If both levels are
-            # touched intrabar, stop is selected before target.
+        if position is not None:
+            # Protective stop/target checks take priority over strategy exits.
             stop_hit = open_price <= position["stop"] or low <= position["stop"]
             target_hit = open_price >= position["target"] or high >= position["target"]
             if stop_hit or target_hit:
@@ -125,15 +132,23 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
                     raw_exit = position["stop"]
                 else:
                     raw_exit = position["target"]
-                cash, _ = _close_position(cash, position, raw_exit, trades)
+                cash, pnl = _close_position(cash, position, raw_exit, trades)
+                if day_entry_count == 1 and first_trade_net_pnl is None:
+                    first_trade_net_pnl = pnl
+                position = None
+            elif action == "EXIT":
+                cash, pnl = _close_position(cash, position, open_price, trades)
+                if day_entry_count == 1 and first_trade_net_pnl is None:
+                    first_trade_net_pnl = pnl
                 position = None
 
         if _equity(cash, position, open_price) <= day_start_equity * (1.0 - DAILY_LOSS_LIMIT):
             locked = True
 
         # Do not close and reopen on the same bar. Signals execute only at next bar open.
+        can_enter_today = entry_allowed(day_entry_count, first_trade_net_pnl)
         if (position is None and not had_position_at_open and not locked
-                and action == "BUY" and atr_value > 0):
+                and session_open and can_enter_today and action == "BUY" and atr_value > 0):
             stop = open_price - STOP_ATR_MULTIPLE * atr_value
             risk_budget = _equity(cash, None, open_price) * RISK_FRACTION
             qty_by_risk = risk_budget / (open_price - stop) if open_price > stop else 0.0
@@ -148,12 +163,16 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
                 }
                 cash -= entry_fill * qty + entry_fee
                 entries += 1
+                day_entry_count += 1
+                daily_entries[current_day] = day_entry_count
                 # Entry bar's remaining range is exposed to the same conservative model.
                 stop_hit = open_price <= stop or low <= stop
                 target_hit = open_price >= position["target"] or high >= position["target"]
                 if stop_hit or target_hit:
                     raw_exit = stop if stop_hit else position["target"]
-                    cash, _ = _close_position(cash, position, raw_exit, trades)
+                    cash, pnl = _close_position(cash, position, raw_exit, trades)
+                    if day_entry_count == 1 and first_trade_net_pnl is None:
+                        first_trade_net_pnl = pnl
                     position = None
 
         # Day-trading mandate: liquidate before UTC date changes.
@@ -162,7 +181,9 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
             next_day = datetime.fromtimestamp(int(five_minute[i + 1][0]) / 1000,
                                               timezone.utc).date().isoformat()
         if position is not None and (next_day != current_day or i == len(five_minute) - 1):
-            cash, _ = _close_position(cash, position, close, trades)
+            cash, pnl = _close_position(cash, position, close, trades)
+            if day_entry_count == 1 and first_trade_net_pnl is None:
+                first_trade_net_pnl = pnl
             position = None
 
         marked = _equity(cash, position, close)
@@ -208,6 +229,11 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
         "execution": "signal on closed 5m candle; next 5m open; stop-first; UTC end-of-day liquidation",
         "risk": "0.5% equity risk budget; 25% notional cap; 2% daily loss lock",
         "warmup_candles_skipped": skipped_warmup,
+        "session_window_pk": session_start_pk,
+        "daily_attempt_rule": "second entry only if first trade closes at net loss; max two entries per PKT day",
+        "day_timezone": "Asia/Karachi (PKT)",
+        "max_entries_per_pkt_day": max(daily_entries.values(), default=0),
+        "daily_entry_counts": daily_entries,
         "live_orders": False,
     }
 
@@ -259,7 +285,8 @@ def main():
     hourly = fetch_history(args.symbol, "1h", args.days + 5)
     fifteen = fetch_history(args.symbol, "15m", args.days + 2)
     five = fetch_history(args.symbol, "5m", args.days)
-    report = run_day_backtest(hourly, fifteen, five, args.cash)
+    report = run_day_backtest(hourly, fifteen, five, args.cash,
+                               session_start_pk=__import__("os").getenv("TRADENURO_SESSION_START_PK", "21:00"))
     report["walk_forward"] = walk_forward_day_report(hourly, fifteen, five, args.cash)
     report.update({"symbol": args.symbol, "lookback_days": args.days,
                    "strategy": "1h trend + 15m breakout/pullback + 5m confirmation"})
