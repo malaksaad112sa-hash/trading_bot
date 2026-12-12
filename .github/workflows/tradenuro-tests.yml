@@ -2,9 +2,9 @@ name: TradeNuro safety tests
 
 on:
   push:
-    branches: ["foundation/testnet-first", "main", "tradenuro/reconciled-main"]
+    branches: ["foundation/testnet-first", "main", "tradenuro/reconciled-main", "tradenuro/research-validation-v1"]
   pull_request:
-    branches: ["main"]
+    branches: ["main", "tradenuro/reconciled-main"]
 
 jobs:
   unit-tests:
@@ -14,5 +14,5 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Run safety tests
+      - name: Run safety and research tests
         run: python -m unittest discover -s tests -v
