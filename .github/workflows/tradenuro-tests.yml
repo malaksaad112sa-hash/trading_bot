@@ -23,19 +23,19 @@ jobs:
   strategy-comparison:
     needs: unit-tests
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Run 90-day strategy-family comparison
+      - name: Run 365-day strategy-family comparison
         env:
           TRADENURO_SESSION_START_PK: "21:00"
-        run: python -m tradenuro.strategy_research --symbol BTCUSDT --days 90 --cash 100 --output tradenuro_strategy_comparison.json
+        run: python -m tradenuro.strategy_research --symbol BTCUSDT --days 365 --cash 100 --output tradenuro_strategy_comparison.json
       - name: Upload comparison report
         uses: actions/upload-artifact@v4
         with:
-          name: tradenuro-strategy-comparison
+          name: tradenuro-strategy-comparison-365d
           path: tradenuro_strategy_comparison.json
           if-no-files-found: error
