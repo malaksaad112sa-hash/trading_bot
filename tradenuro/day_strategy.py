@@ -1,4 +1,5 @@
 """Multi-setup intraday signal engine; closed candles only, long-only Spot."""
+import math
 from .adaptive_strategy import atr
 from .strategy import ema
 
@@ -15,11 +16,22 @@ def _valid(candles):
         return False
     previous = None
     for row in candles:
-        if len(row) < 6 or min(float(x) for x in row[1:5]) <= 0 or float(row[5]) < 0:
+        if len(row) < 6:
             return False
-        if previous is not None and int(row[0]) <= previous:
+        try:
+            o, h, low, close, volume = (float(x) for x in row[1:6])
+            timestamp = int(row[0])
+        except (TypeError, ValueError):
             return False
-        previous = int(row[0])
+        if not all(math.isfinite(x) for x in (o, h, low, close, volume)):
+            return False
+        if min(o, h, low, close) <= 0 or volume < 0:
+            return False
+        if h < max(o, low, close) or low > min(o, h, close):
+            return False
+        if previous is not None and timestamp <= previous:
+            return False
+        previous = timestamp
     return True
 
 
