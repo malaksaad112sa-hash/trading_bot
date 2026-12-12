@@ -70,6 +70,14 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
     day_key, day_start_equity, locked = None, float(starting_cash), False
     day_entry_count, first_trade_net_pnl = 0, None
     daily_entries = {}
+    daily_first_trade_net_pnl = {}
+
+    def capture_first_trade_pnl(pnl):
+        nonlocal first_trade_net_pnl
+        if day_entry_count == 1 and first_trade_net_pnl is None:
+            first_trade_net_pnl = pnl
+            daily_first_trade_net_pnl[day_key] = pnl
+
     session_start_pk = session_start_pk or __import__("os").getenv("TRADENURO_SESSION_START_PK", "21:00")
     trades, equity_curve, entries = [], [], 0
     skipped_warmup = 0
@@ -87,8 +95,7 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
             if position is not None:
                 # Defensive close at the prior PKT day's last observed close.
                 cash, pnl = _close_position(cash, position, float(five_minute[i - 1][4]), trades)
-                if day_entry_count == 1 and first_trade_net_pnl is None:
-                    first_trade_net_pnl = pnl
+                capture_first_trade_pnl(pnl)
                 position = None
             day_key = current_day
             day_start_equity = cash
@@ -171,15 +178,13 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
                 if stop_hit or target_hit:
                     raw_exit = stop if stop_hit else position["target"]
                     cash, pnl = _close_position(cash, position, raw_exit, trades)
-                    if day_entry_count == 1 and first_trade_net_pnl is None:
-                        first_trade_net_pnl = pnl
+                    capture_first_trade_pnl(pnl)
                     position = None
 
         # Day-trading mandate: liquidate before UTC date changes.
         next_day = None
         if i + 1 < len(five_minute):
-            next_day = datetime.fromtimestamp(int(five_minute[i + 1][0]) / 1000,
-                                              timezone.utc).date().isoformat()
+            next_day = pakistan_day(int(five_minute[i + 1][0]))
         if position is not None and (next_day != current_day or i == len(five_minute) - 1):
             cash, pnl = _close_position(cash, position, close, trades)
             if day_entry_count == 1 and first_trade_net_pnl is None:
@@ -234,6 +239,7 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
         "day_timezone": "Asia/Karachi (PKT)",
         "max_entries_per_pkt_day": max(daily_entries.values(), default=0),
         "daily_entry_counts": daily_entries,
+        "daily_first_trade_net_pnl_usdt": daily_first_trade_net_pnl,
         "live_orders": False,
     }
 
