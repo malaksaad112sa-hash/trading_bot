@@ -77,6 +77,7 @@ def default_state():
         "schema_version": 1, "symbol": SYMBOL, "cash": STARTING_CASH,
         "position": None, "day": None, "day_start_equity": STARTING_CASH,
         "daily_locked": False, "realized_pnl": 0.0, "trade_count": 0,
+        "day_entry_count": 0, "first_trade_net_pnl": None,
         "wins": 0, "losses": 0, "last_candle_time": None, "last_event": "STARTED",
         "updated_at": None
     }
@@ -120,12 +121,14 @@ def _close_position(state, raw_price, reason):
     state["realized_pnl"] += pnl
     state["trade_count"] += 1
     state["wins" if pnl > 0 else "losses"] += 1
+    if int(state.get("day_entry_count", 0)) == 1 and state.get("first_trade_net_pnl") is None:
+        state["first_trade_net_pnl"] = pnl
     state["position"] = None
     return {"event": "PAPER_EXIT", "reason": reason, "fill": round(exit_fill, 8),
             "net_pnl": round(pnl, 8), "cash": round(state["cash"], 8)}
 
 def process_closed_candle(state, hourly, fifteen, five, mark_price,
-                          allow_entries=True):
+                          allow_entries=True, session_open=True):
     """Idempotent closed-5m state transition; simulated fills only."""
     if not five:
         raise ValueError("No closed 5m candles available")
@@ -145,9 +148,13 @@ def process_closed_candle(state, hourly, fifteen, five, mark_price,
         state["day"] = day
         state["day_start_equity"] = equity(state, close)
         state["daily_locked"] = False
+        state["day_entry_count"] = 0
+        state["first_trade_net_pnl"] = None
     elif state.get("day") is None:
         state["day"] = day
         state["day_start_equity"] = equity(state, close)
+        state["day_entry_count"] = 0
+        state["first_trade_net_pnl"] = None
 
     state["last_candle_time"] = candle_time
     state["last_candle_close"] = close
@@ -170,7 +177,10 @@ def process_closed_candle(state, hourly, fifteen, five, mark_price,
         if decision.get("action") == "EXIT":
             return _close_position(state, mark_price, decision.get("reason", "strategy_exit"))
 
-    if (state.get("position") is None and allow_entries and session_open\n            and entry_allowed(int(state.get("day_entry_count", 0)),\n                              state.get("first_trade_net_pnl"))\n            and not state["daily_locked"]):
+    if (state.get("position") is None and allow_entries and session_open
+            and entry_allowed(int(state.get("day_entry_count", 0)),
+                              state.get("first_trade_net_pnl"))
+            and not state["daily_locked"]):
         decision = evaluate_day_setup(hourly, fifteen, five)
         atr_value = float(decision.get("atr") or 0.0)
         if decision.get("action") == "BUY" and atr_value > 0:
@@ -185,6 +195,7 @@ def process_closed_candle(state, hourly, fifteen, five, mark_price,
             entry_cost = entry_fill * qty + entry_fee
             if qty > 0 and entry_cost <= state["cash"]:
                 state["cash"] -= entry_cost
+                state["day_entry_count"] = int(state.get("day_entry_count", 0)) + 1
                 target = raw_entry + STOP_ATR_MULTIPLE * REWARD_RISK * atr_value
                 state["position"] = {
                     "qty": qty, "entry_fill": entry_fill, "entry_cost": entry_cost,
@@ -196,7 +207,8 @@ def process_closed_candle(state, hourly, fifteen, five, mark_price,
                         "qty": round(qty, 8), "stop": round(stop, 8),
                         "target": round(target, 8), "fee": round(entry_fee, 8)}
     state["last_event"] = "KILL_SWITCH_ENTRIES_DISABLED" if not allow_entries else (
-        "DAILY_LOSS_LOCK" if state["daily_locked"] else\n        ("OUTSIDE_SESSION" if not session_open else "DAILY_TRADE_RULE_LOCK" if not entry_allowed(int(state.get("day_entry_count", 0)), state.get("first_trade_net_pnl")) else "HOLD"))
+        "DAILY_LOSS_LOCK" if state["daily_locked"] else
+        ("OUTSIDE_SESSION" if not session_open else "DAILY_TRADE_RULE_LOCK" if not entry_allowed(int(state.get("day_entry_count", 0)), state.get("first_trade_net_pnl")) else "HOLD"))
     return {"event": state["last_event"]}
 
 def write_health(state, status, error=None, path=HEALTH_PATH):
@@ -217,6 +229,7 @@ def write_health(state, status, error=None, path=HEALTH_PATH):
     os.replace(temp, path)
 
 def run_once():
+    session_open = session_window_open()
     hourly = fetch_closed_candles(interval="1h", limit=250)
     fifteen = fetch_closed_candles(interval="15m", limit=120)
     five = fetch_closed_candles(interval="5m", limit=100)
