@@ -48,9 +48,21 @@ class DayBacktestTests(unittest.TestCase):
             result = run_day_backtest(h, m15, m5)
         self.assertGreater(result["entries"], 0)
         self.assertGreater(result["closed_trades"], 0)
-        # The simulator always caps exposure and marks itself paper-only.
-        self.assertLessEqual(result["final_equity_usdt"], 100.0)
+        # The simulator applies the same daily attempt cap as the paper service.
+        self.assertLessEqual(result["max_entries_per_pkt_day"], 2)
+        for day, count in result["daily_entry_counts"].items():
+            self.assertLessEqual(count, 2)
+            if count == 2:
+                self.assertLess(result["daily_first_trade_net_pnl_usdt"][day], 0)
         self.assertFalse(result["live_orders"])
+
+    def test_invalid_pkt_session_fails_closed(self):
+        h, m15, m5 = self.inputs()
+        with patch.dict("os.environ", {"TRADENURO_SESSION_START_PK": "25:99"}), \
+             patch("tradenuro.day_backtest.evaluate_day_setup",
+                   return_value={"action": "BUY", "atr": 0.5}):
+            result = run_day_backtest(h, m15, m5)
+        self.assertEqual(result["entries"], 0)
 
     def test_holdout_report_is_chronological_and_available(self):
         h, m15, m5 = self.inputs(days=6)
