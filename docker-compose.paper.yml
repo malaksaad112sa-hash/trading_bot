@@ -7,7 +7,7 @@ services:
     restart: unless-stopped
     environment:
       TRADENURO_SYMBOL: BTCUSDT
-      TRADENURO_DATA_PROVIDER: binance
+      TRADENURO_DATA_PROVIDER: kraken
       TRADENURO_SESSION_START_PK: "21:00"
       TRADENURO_STARTING_CASH: "100"
       TRADENURO_POLL_SECONDS: "20"
