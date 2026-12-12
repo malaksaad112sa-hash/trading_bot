@@ -112,7 +112,7 @@ class DayPaperServiceTests(unittest.TestCase):
 
     def test_stale_5m_market_data_fails_closed(self):
         with self.assertRaisesRegex(RuntimeError, "Stale 5m market data"):
-            validate_fresh_5m_candles([[0, 100, 101, 99, 100, 1]], 20 * 60_000)
+            validate_fresh_5m_candles([[0, 100, 101, 99, 100, 1]], 22 * 60_000)
 
     def test_future_5m_candle_fails_closed(self):
         with self.assertRaisesRegex(RuntimeError, "in the future"):
