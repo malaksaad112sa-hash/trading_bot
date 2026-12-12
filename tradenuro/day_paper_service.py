@@ -141,10 +141,10 @@ def process_closed_candle(state, hourly, fifteen, five, mark_price,
     close = float(candle[4])
     day = pakistan_day(candle_time)
 
-    # At UTC rollover, close at the previous session's last stored 5m close.
+    # At Pakistan midnight, close at the previous session's last stored 5m close.
     if state.get("day") is not None and day != state["day"]:
         if state.get("position"):
-            _close_position(state, float(state.get("last_candle_close", close)), "utc_day_end")
+            _close_position(state, float(state.get("last_candle_close", close)), "pkt_day_end")
         state["day"] = day
         state["day_start_equity"] = equity(state, close)
         state["daily_locked"] = False
