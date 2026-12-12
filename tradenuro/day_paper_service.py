@@ -27,6 +27,8 @@ KILL_PATH = Path(os.getenv("TRADENURO_KILL_SWITCH_PATH", "tradenuro_paper_kill_s
 DATA_PROVIDER = os.getenv("TRADENURO_DATA_PROVIDER", "binance").strip().lower()
 if DATA_PROVIDER not in {"binance", "kraken"}:
     raise ValueError("TRADENURO_DATA_PROVIDER must be binance or kraken")
+if DATA_PROVIDER == "kraken" and SYMBOL != "BTCUSDT":
+    raise ValueError("Kraken paper feed is hard-wired to BTC/USDT; SYMBOL must be BTCUSDT")
 BASE_URL = "https://api.kraken.com" if DATA_PROVIDER == "kraken" else "https://api.binance.com"
 
 def utc_day(timestamp_ms):
