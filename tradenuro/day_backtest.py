@@ -55,7 +55,7 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
                      trade_start_at_ms=None, session_start_pk=None):
     """Evaluate after each closed 5m candle; execute at the next 5m open.
 
-    A trade is never carried over UTC midnight. The test window may use older
+    A trade is never carried over Pakistan Standard Time midnight. The test window may use older
     candles for indicator warm-up via trade_start_at_ms; those candles are not traded.
     """
     if starting_cash <= 0:
@@ -140,8 +140,7 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
                 else:
                     raw_exit = position["target"]
                 cash, pnl = _close_position(cash, position, raw_exit, trades)
-                if day_entry_count == 1 and first_trade_net_pnl is None:
-                    first_trade_net_pnl = pnl
+                capture_first_trade_pnl(pnl)
                 position = None
             elif action == "EXIT":
                 cash, pnl = _close_position(cash, position, open_price, trades)
@@ -181,7 +180,7 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
                     capture_first_trade_pnl(pnl)
                     position = None
 
-        # Day-trading mandate: liquidate before UTC date changes.
+        # Day-trading mandate: liquidate before Pakistan Standard Time date changes.
         next_day = None
         if i + 1 < len(five_minute):
             next_day = pakistan_day(int(five_minute[i + 1][0]))
@@ -231,7 +230,7 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
         "profit_factor": round(gross_win / gross_loss, 3) if gross_loss else ("inf" if gross_win else 0.0),
         "average_trade_usdt": round(sum(trades) / len(trades), 4) if trades else 0.0,
         "fees_and_slippage": "0.10% fee + 0.05% adverse slippage per side",
-        "execution": "signal on closed 5m candle; next 5m open; stop-first; UTC end-of-day liquidation",
+        "execution": "signal on closed 5m candle; next 5m open; stop-first; PKT end-of-day liquidation",
         "risk": "0.5% equity risk budget; 25% notional cap; 2% daily loss lock",
         "warmup_candles_skipped": skipped_warmup,
         "session_window_pk": session_start_pk,
