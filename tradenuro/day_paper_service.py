@@ -106,7 +106,7 @@ def load_state(path=STATE_PATH):
         state = json.load(handle)
     required = {"schema_version", "symbol", "cash", "position", "day",
                 "day_start_equity", "daily_locked", "realized_pnl", "trade_count",
-                "day_entry_count", "first_trade_net_pnl", "last_candle_time"}
+                "last_candle_time"}
     if not required.issubset(state) or state["schema_version"] != 1:
         raise ValueError("Paper state file is invalid; refusing to reset account state")
     if state["symbol"] != SYMBOL:
@@ -121,6 +121,8 @@ def load_state(path=STATE_PATH):
             raise ValueError(f"Paper state {field} must be finite")
     if float(state["cash"]) < 0 or float(state["day_start_equity"]) <= 0:
         raise ValueError("Paper state cash/equity is outside valid bounds")
+    state.setdefault("day_entry_count", 0)
+    state.setdefault("first_trade_net_pnl", None)
     state.setdefault("daily_entry_count", state.get("day_entry_count", 0))
     state.setdefault("day_entry_count", state.get("daily_entry_count", 0))
     if int(state["daily_entry_count"]) != int(state["day_entry_count"]):
@@ -233,8 +235,6 @@ def process_closed_candle(state, hourly, fifteen, five, mark_price,
     elif state.get("day") is None:
         state["day"] = day
         state["day_start_equity"] = equity(state, close)
-        state["day_entry_count"] = 0
-        state["first_trade_net_pnl"] = None
 
     state["last_candle_time"] = candle_time
     state["last_candle_close"] = close
@@ -316,6 +316,18 @@ def write_health(state, status, error=None, path=HEALTH_PATH):
         handle.flush()
         os.fsync(handle.fileno())
     os.replace(temp, path)
+
+def validate_fresh_5m_candles(five, now_ms, max_age_ms=15 * 60_000):
+    """Fail closed when the latest completed 5m market candle is stale."""
+    if not five:
+        raise RuntimeError("No closed 5m candles available")
+    latest_close_ms = int(five[-1][0]) + 300_000
+    age_ms = int(now_ms) - latest_close_ms
+    if age_ms < 0:
+        raise RuntimeError("Latest 5m candle close is in the future")
+    if age_ms > max_age_ms:
+        raise RuntimeError(f"Stale 5m market data: latest close is {age_ms // 60_000} minutes old")
+    return age_ms
 
 def run_once():
     session_open = session_window_open()
