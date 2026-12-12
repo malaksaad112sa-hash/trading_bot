@@ -21,7 +21,7 @@ Persistent state and health files are stored in the named volume `tradenuro-pape
 - Inspect heartbeat: `/data/health.json`
 - Inspect account state: `/data/day_paper_state.json`
 
-For a one-off local run: `python -m tradenuro.day_paper_service`.
+For a one-off local run: `python -m tradenuro.day_paper_service`. Set `TRADENURO_SESSION_START_PK=HH:MM` (24-hour Pakistan Standard Time) to define the one-hour entry window. If unset or invalid, new entries remain disabled; open paper positions are still managed.
 
 ## Paper assumptions
 
@@ -30,7 +30,7 @@ For a one-off local run: `python -m tradenuro.day_paper_service`.
 - 25% maximum notional exposure; 2% daily equity-loss lock.
 - Estimated 0.10% fee and 0.05% adverse slippage per side.
 - Signals use closed candles. Since this is a live poller rather than a historical exchange fill simulator, paper entries use the current public ticker price after a newly closed 5m signal is observed. Actual latency and fills may differ.
-- Intrabar stop and target collisions resolve stop-first. Positions are closed at UTC day rollover.
+- Intrabar stop and target collisions resolve stop-first. Positions are closed at Pakistan midnight (PKT).
 
 ## Safety and limitations
 
