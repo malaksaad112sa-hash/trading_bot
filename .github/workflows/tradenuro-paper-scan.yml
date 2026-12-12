@@ -9,6 +9,7 @@ on:
     branches:
       - "foundation/testnet-first"
       - "main"
+      - "tradenuro/reconciled-main"
     paths:
       - "tradenuro/**"
       - "tests/**"
