@@ -18,6 +18,8 @@ on:
 jobs:
   intraday-paper-research:
     runs-on: ubuntu-latest
+    env:
+      TRADENURO_SESSION_START_PK: "21:00"
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
