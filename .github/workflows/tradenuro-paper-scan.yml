@@ -8,15 +8,17 @@ on:
   push:
     branches:
       - "foundation/testnet-first"
-      - "foundation/daily-loss-retry"
       - "main"
+      - "tradenuro/reconciled-main"
     paths:
       - "tradenuro/**"
       - "tests/**"
       - ".github/workflows/tradenuro-paper-scan.yml"
 
+# The dedicated state branch is updated after each successful paper scan.
+# State validation is intentionally fail-closed; never bootstrap an empty account during a scan.
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: tradenuro-paper-scan
@@ -27,40 +29,76 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
-      - name: Check out TradeNuro
+      - name: Check out TradeNuro code
         uses: actions/checkout@v4
         with:
           ref: ${{ github.ref }}
+
+      - name: Check out durable paper state
+        uses: actions/checkout@v4
+        with:
+          ref: tradenuro-paper-state
+          path: paper-state
+          persist-credentials: true
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Restore paper account state
-        uses: actions/cache/restore@v4
-        with:
-          path: tradenuro-paper-data
-          key: tradenuro-paper-state-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            tradenuro-paper-state-
+
+      - name: Restore and validate durable account state
+        run: |
+          test -s paper-state/tradenuro-paper-data/day_paper_state.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          path = Path("paper-state/tradenuro-paper-data/day_paper_state.json")
+          state = json.loads(path.read_text(encoding="utf-8"))
+          required = {
+              "schema_version", "symbol", "cash", "position", "day",
+              "day_start_equity", "daily_locked", "realized_pnl",
+              "trade_count", "last_candle_time"
+          }
+          if not required.issubset(state) or state["schema_version"] != 1:
+              raise SystemExit("Invalid durable state; refusing to start or reset the paper account")
+          if state["symbol"] != "BTCUSDT":
+              raise SystemExit("Durable state symbol mismatch; refusing to trade")
+          if float(state["cash"]) < 0:
+              raise SystemExit("Durable state cash is invalid")
+          PY
+          mkdir -p tradenuro-paper-data
+          cp -a paper-state/tradenuro-paper-data/. tradenuro-paper-data/
+
       - name: Run safety tests
         run: python -m unittest discover -s tests -v
+
       - name: Run one live-data paper scan
         env:
           TRADENURO_SYMBOL: BTCUSDT
           TRADENURO_DATA_PROVIDER: kraken
+          TRADENURO_SESSION_START_PK: "21:00"
           TRADENURO_STARTING_CASH: "100"
           TRADENURO_DAY_STATE_PATH: tradenuro-paper-data/day_paper_state.json
           TRADENURO_HEALTH_PATH: tradenuro-paper-data/health.json
           TRADENURO_KILL_SWITCH_PATH: tradenuro-paper-data/KILL_SWITCH
+        run: python -c "from tradenuro.day_paper_service import run_once; run_once()"
+
+      - name: Commit durable state for the next run
+        if: success() && hashFiles('tradenuro-paper-data/day_paper_state.json') != ''
         run: |
-          mkdir -p tradenuro-paper-data
-          python -c "from tradenuro.day_paper_service import run_once; run_once()"
-      - name: Save paper account state for the next run
-        if: always() && hashFiles('tradenuro-paper-data/day_paper_state.json') != ''
-        uses: actions/cache/save@v4
-        with:
-          path: tradenuro-paper-data
-          key: tradenuro-paper-state-${{ github.run_id }}-${{ github.run_attempt }}
+          mkdir -p paper-state/tradenuro-paper-data
+          cp -a tradenuro-paper-data/. paper-state/tradenuro-paper-data/
+          git -C paper-state config user.name "github-actions[bot]"
+          git -C paper-state config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C paper-state add tradenuro-paper-data/
+          if ! git -C paper-state diff --cached --quiet; then
+            git -C paper-state commit -m "Update TradeNuro paper account state"
+            git -C paper-state push origin HEAD:tradenuro-paper-state
+          else
+            echo "Paper state unchanged; no commit required."
+          fi
+
       - name: Archive state and health report
         if: always() && hashFiles('tradenuro-paper-data/**') != ''
         uses: actions/upload-artifact@v4

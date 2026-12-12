@@ -29,6 +29,8 @@ class DailyTradeRuleTests(unittest.TestCase):
 
     def test_first_loss_allows_one_more_entry(self):
         state = default_state()
+        state["day"] = "2026-12-04"
+        state["day_start_equity"] = 100.0
         state["daily_entry_count"] = 1
         state["position"] = self.position(entry_cost=10.01)
         _close_position(state, 90.0, "stop_loss")
@@ -37,7 +39,8 @@ class DailyTradeRuleTests(unittest.TestCase):
 
         hourly, fifteen, five = candle_rows()
         five[-1][0] = int(datetime(2026, 12, 4, 15, 55, tzinfo=timezone.utc).timestamp() * 1000)
-        with patch("tradenuro.day_paper_service.evaluate_day_setup",
+        with patch.dict("os.environ", {"TRADENURO_SESSION_START_PK": "21:00"}), \
+             patch("tradenuro.day_paper_service.evaluate_day_setup",
                    return_value={"action": "BUY", "atr": 1.0, "setup": "retry"}):
             event = process_closed_candle(state, hourly, fifteen, five, 100.0)
         self.assertEqual(event["event"], "PAPER_BUY")
@@ -48,7 +51,8 @@ class DailyTradeRuleTests(unittest.TestCase):
         hourly, fifteen, five = candle_rows()
         # This completed candle closes at 22:00 PKT, outside the [21:00, 22:00) window.
         five[-1][0] = int(datetime(2026, 12, 4, 16, 55, tzinfo=timezone.utc).timestamp() * 1000)
-        with patch("tradenuro.day_paper_service.evaluate_day_setup",
+        with patch.dict("os.environ", {"TRADENURO_SESSION_START_PK": "21:00"}), \
+             patch("tradenuro.day_paper_service.evaluate_day_setup",
                    return_value={"action": "BUY", "atr": 1.0, "setup": "outside"}):
             event = process_closed_candle(state, hourly, fifteen, five, 100.0)
         self.assertNotEqual(event["event"], "PAPER_BUY")
