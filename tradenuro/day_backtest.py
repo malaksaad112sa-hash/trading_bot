@@ -1,6 +1,7 @@
 """Multi-timeframe intraday historical simulator. Paper research only; never places orders."""
 import argparse
 import json
+import math
 from datetime import datetime, timezone
 
 from .session_rules import pakistan_day, session_window_open, entry_allowed
@@ -44,6 +45,8 @@ def _validate_series(candles, interval_ms, label):
         ts = int(row[0])
         values = [float(x) for x in row[1:6]]
         o, h, low, close, volume = values
+        if not all(math.isfinite(value) for value in values):
+            raise ValueError(f"Non-finite OHLCV values in {label}.")
         if min(o, h, low, close) <= 0 or volume < 0 or h < max(o, low, close) or low > min(o, h, close):
             raise ValueError(f"Invalid OHLCV values in {label}.")
         if previous is not None and ts - previous != interval_ms:
