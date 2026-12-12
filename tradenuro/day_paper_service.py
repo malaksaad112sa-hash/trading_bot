@@ -3,11 +3,12 @@ import json
 import os
 import signal
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from urllib.request import Request, urlopen
 
 from .day_strategy import evaluate_day_setup
+from .session_rules import entry_allowed, session_window_open, pakistan_day
 
 SYMBOL = os.getenv("TRADENURO_SYMBOL", "BTCUSDT").upper()
 STARTING_CASH = float(os.getenv("TRADENURO_STARTING_CASH", "100"))
@@ -135,7 +136,7 @@ def process_closed_candle(state, hourly, fifteen, five, mark_price,
     if state.get("last_candle_time") is not None and candle_time < int(state["last_candle_time"]):
         raise ValueError("Received stale candle older than persisted state")
     close = float(candle[4])
-    day = utc_day(candle_time)
+    day = pakistan_day(candle_time)
 
     # At UTC rollover, close at the previous session's last stored 5m close.
     if state.get("day") is not None and day != state["day"]:
@@ -169,7 +170,7 @@ def process_closed_candle(state, hourly, fifteen, five, mark_price,
         if decision.get("action") == "EXIT":
             return _close_position(state, mark_price, decision.get("reason", "strategy_exit"))
 
-    if state.get("position") is None and allow_entries and not state["daily_locked"]:
+    if (state.get("position") is None and allow_entries and session_open\n            and entry_allowed(int(state.get("day_entry_count", 0)),\n                              state.get("first_trade_net_pnl"))\n            and not state["daily_locked"]):
         decision = evaluate_day_setup(hourly, fifteen, five)
         atr_value = float(decision.get("atr") or 0.0)
         if decision.get("action") == "BUY" and atr_value > 0:
@@ -195,7 +196,7 @@ def process_closed_candle(state, hourly, fifteen, five, mark_price,
                         "qty": round(qty, 8), "stop": round(stop, 8),
                         "target": round(target, 8), "fee": round(entry_fee, 8)}
     state["last_event"] = "KILL_SWITCH_ENTRIES_DISABLED" if not allow_entries else (
-        "DAILY_LOSS_LOCK" if state["daily_locked"] else "HOLD")
+        "DAILY_LOSS_LOCK" if state["daily_locked"] else\n        ("OUTSIDE_SESSION" if not session_open else "DAILY_TRADE_RULE_LOCK" if not entry_allowed(int(state.get("day_entry_count", 0)), state.get("first_trade_net_pnl")) else "HOLD"))
     return {"event": state["last_event"]}
 
 def write_health(state, status, error=None, path=HEALTH_PATH):
@@ -224,7 +225,7 @@ def run_once():
     mark = fetch_mark_price()
     state = load_state()
     event = process_closed_candle(state, hourly, fifteen, five, mark,
-                                  allow_entries=not kill_switch_active())
+                                  allow_entries=not kill_switch_active(), session_open=session_open)
     state["last_event"] = event.get("event", "UNKNOWN")
     save_state(state)
     write_health(state, "RUNNING")
@@ -232,7 +233,7 @@ def run_once():
                       "equity": round(equity(state, mark), 6),
                       "realized_pnl": round(state["realized_pnl"], 6),
                       "trades": state["trade_count"], "daily_lock": state["daily_locked"],
-                      "kill_switch": kill_switch_active(), "live_orders": False}))
+                      "kill_switch": kill_switch_active(), "session_open": session_open, "live_orders": False}))
     return event
 
 _STOP = False
