@@ -41,6 +41,8 @@ def _request_json(path):
 
 def fetch_closed_candles(symbol=SYMBOL, interval="5m", limit=300, now_ms=None):
     """Fetch public OHLCV and discard any candle that has not closed."""
+    if DATA_PROVIDER == "kraken" and symbol.upper() != "BTCUSDT":
+        raise ValueError("Kraken feed is BTC/USDT only; refusing a mismatched symbol")
     now_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
     interval_ms = {"5m": 300_000, "15m": 900_000, "1h": 3_600_000}[interval]
     if DATA_PROVIDER == "kraken":
@@ -61,6 +63,8 @@ def fetch_closed_candles(symbol=SYMBOL, interval="5m", limit=300, now_ms=None):
             for r in raw if int(r[0]) + interval_ms <= now_ms]
 
 def fetch_mark_price(symbol=SYMBOL):
+    if DATA_PROVIDER == "kraken" and symbol.upper() != "BTCUSDT":
+        raise ValueError("Kraken feed is BTC/USDT only; refusing a mismatched symbol")
     if DATA_PROVIDER == "kraken":
         payload = _request_json("/0/public/Ticker?pair=XBTUSDT")
         if payload.get("error"):
@@ -95,8 +99,42 @@ def load_state(path=STATE_PATH):
         raise ValueError("Paper state file is invalid; refusing to reset account state")
     if state["symbol"] != SYMBOL:
         raise ValueError("Paper state symbol mismatch; refusing to use another account")
-    if not math.isfinite(float(state["cash"])) or float(state["cash"]) < 0:
-        raise ValueError("Paper state cash must be finite and non-negative")
+    numeric_fields = ("cash", "day_start_equity", "realized_pnl")
+    for field in numeric_fields:
+        try:
+            value = float(state[field])
+        except (TypeError, ValueError):
+            raise ValueError(f"Paper state {field} is invalid")
+        if not math.isfinite(value):
+            raise ValueError(f"Paper state {field} must be finite")
+    if float(state["cash"]) < 0 or float(state["day_start_equity"]) <= 0:
+        raise ValueError("Paper state cash/equity is outside valid bounds")
+    if not isinstance(state["daily_locked"], bool):
+        raise ValueError("Paper state daily_locked must be boolean")
+    if not isinstance(state["trade_count"], int) or state["trade_count"] < 0:
+        raise ValueError("Paper state trade_count is invalid")
+    attempts = state["day_entry_count"]
+    if not isinstance(attempts, int) or not 0 <= attempts <= 2:
+        raise ValueError("Paper state daily entry count must be between zero and two")
+    first_pnl = state["first_trade_net_pnl"]
+    if first_pnl is not None and not math.isfinite(float(first_pnl)):
+        raise ValueError("Paper state first-trade PnL must be finite")
+    if attempts == 2 and (first_pnl is None or float(first_pnl) >= 0):
+        raise ValueError("Second daily entry requires a first-trade net loss")
+    position = state["position"]
+    if position is not None:
+        required_position = {"qty", "entry_fill", "entry_cost", "stop", "target", "opened_at"}
+        if not isinstance(position, dict) or not required_position.issubset(position):
+            raise ValueError("Paper position state is incomplete")
+        try:
+            qty, entry, cost, stop, target = (float(position[k]) for k in
+                                               ("qty", "entry_fill", "entry_cost", "stop", "target"))
+        except (TypeError, ValueError):
+            raise ValueError("Paper position contains invalid numeric values")
+        if not all(math.isfinite(x) for x in (qty, entry, cost, stop, target)):
+            raise ValueError("Paper position values must be finite")
+        if qty <= 0 or entry <= 0 or cost <= 0 or not stop < entry < target:
+            raise ValueError("Paper position violates quantity/price invariants")
     return state
 
 def save_state(state, path=STATE_PATH):
