@@ -149,6 +149,7 @@ class DayPaperServiceTests(unittest.TestCase):
             path = Path(tmp) / "bad-attempts.json"
             state = default_state()
             state["day_entry_count"] = 2
+            state["daily_entry_count"] = 2
             state["first_trade_net_pnl"] = 0.01
             path.write_text(json.dumps(state), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "first-trade net loss"):
