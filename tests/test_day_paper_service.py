@@ -136,6 +136,33 @@ class DayPaperServiceTests(unittest.TestCase):
                 load_state(path)
 
 
+    def test_invalid_second_attempt_state_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bad-attempts.json"
+            state = default_state()
+            state["day_entry_count"] = 2
+            state["first_trade_net_pnl"] = 0.01
+            path.write_text(json.dumps(state), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "first-trade net loss"):
+                load_state(path)
+
+    def test_invalid_open_position_state_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bad-position.json"
+            state = default_state()
+            state["position"] = {
+                "qty": 0.01, "entry_fill": 100.0, "entry_cost": 1.01,
+                "stop": 101.0, "target": 102.0, "opened_at": 1000
+            }
+            path.write_text(json.dumps(state), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "position violates"):
+                load_state(path)
+
+    def test_kraken_feed_rejects_non_btc_symbol(self):
+        with patch("tradenuro.day_paper_service.DATA_PROVIDER", "kraken"):
+            with self.assertRaisesRegex(ValueError, "BTC/USDT only"):
+                fetch_closed_candles(symbol="ETHUSDT")
+
     def test_state_symbol_mismatch_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "wrong-symbol.json"
