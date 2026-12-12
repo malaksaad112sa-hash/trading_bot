@@ -18,9 +18,9 @@ def entry_allowed(day_entry_count, first_trade_net_pnl):
     return False
 
 
-def session_window_open(now=None):
+def session_window_open(now=None, start_override=None):
     """One-hour PKT window. Missing/invalid configuration fails closed."""
-    start = os.getenv("TRADENURO_SESSION_START_PK", "").strip()
+    start = (start_override if start_override is not None else os.getenv("TRADENURO_SESSION_START_PK", "")).strip()
     try:
         hour_text, minute_text = start.split(":", 1)
         hour, minute = int(hour_text), int(minute_text)
