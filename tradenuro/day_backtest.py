@@ -144,8 +144,7 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
                 position = None
             elif action == "EXIT":
                 cash, pnl = _close_position(cash, position, open_price, trades)
-                if day_entry_count == 1 and first_trade_net_pnl is None:
-                    first_trade_net_pnl = pnl
+                capture_first_trade_pnl(pnl)
                 position = None
 
         if _equity(cash, position, open_price) <= day_start_equity * (1.0 - DAILY_LOSS_LIMIT):
@@ -186,8 +185,7 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
             next_day = pakistan_day(int(five_minute[i + 1][0]))
         if position is not None and (next_day != current_day or i == len(five_minute) - 1):
             cash, pnl = _close_position(cash, position, close, trades)
-            if day_entry_count == 1 and first_trade_net_pnl is None:
-                first_trade_net_pnl = pnl
+            capture_first_trade_pnl(pnl)
             position = None
 
         marked = _equity(cash, position, close)
