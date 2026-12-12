@@ -29,6 +29,8 @@ class DailyTradeRuleTests(unittest.TestCase):
 
     def test_first_loss_allows_one_more_entry(self):
         state = default_state()
+        state["day"] = "2026-12-04"
+        state["day_start_equity"] = 100.0
         state["daily_entry_count"] = 1
         state["position"] = self.position(entry_cost=10.01)
         _close_position(state, 90.0, "stop_loss")
