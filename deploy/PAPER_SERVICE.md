@@ -4,6 +4,8 @@ This process polls **public Binance Spot market data** for BTCUSDT (1h/15m/5m) a
 
 ## Run with Docker Compose
 
+The compose configuration defaults to a one-hour entry window of **21:00–22:00 Pakistan Standard Time (PKT)**. This is an initial research window, not a proven profitable time; evaluate it against other windows using paper results.
+
 From the repository root on an always-on Linux host with Docker Compose installed:
 
 ```bash
@@ -20,8 +22,9 @@ Persistent state and health files are stored in the named volume `tradenuro-pape
 - Resume new entries: remove `KILL_SWITCH`.
 - Inspect heartbeat: `/data/health.json`
 - Inspect account state: `/data/day_paper_state.json`
+- Change the one-hour PKT window by setting `TRADENURO_SESSION_START_PK=HH:MM` (24-hour time) in the service environment. If unset or invalid, new entries remain disabled; open paper positions are still managed.
 
-For a one-off local run: `python -m tradenuro.day_paper_service`. Set `TRADENURO_SESSION_START_PK=HH:MM` (24-hour Pakistan Standard Time) to define the one-hour entry window. If unset or invalid, new entries remain disabled; open paper positions are still managed.
+For a one-off local run: `python -m tradenuro.day_paper_service`.
 
 ## Paper assumptions
 
