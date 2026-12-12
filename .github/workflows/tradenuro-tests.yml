@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: ["main", "tradenuro/reconciled-main"]
 
+permissions:
+  contents: read
+
 jobs:
   unit-tests:
     runs-on: ubuntu-latest
@@ -16,3 +19,23 @@ jobs:
           python-version: "3.12"
       - name: Run safety and research tests
         run: python -m unittest discover -s tests -v
+
+  strategy-comparison:
+    needs: unit-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run 90-day strategy-family comparison
+        env:
+          TRADENURO_SESSION_START_PK: "21:00"
+        run: python -m tradenuro.strategy_research --symbol BTCUSDT --days 90 --cash 100 --output tradenuro_strategy_comparison.json
+      - name: Upload comparison report
+        uses: actions/upload-artifact@v4
+        with:
+          name: tradenuro-strategy-comparison
+          path: tradenuro_strategy_comparison.json
+          if-no-files-found: error
