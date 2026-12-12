@@ -31,8 +31,16 @@ if DATA_PROVIDER == "kraken" and SYMBOL != "BTCUSDT":
     raise ValueError("Kraken paper feed is hard-wired to BTC/USDT; SYMBOL must be BTCUSDT")
 BASE_URL = "https://api.kraken.com" if DATA_PROVIDER == "kraken" else "https://api.binance.com"
 
+def trading_day(timestamp_ms):
+    return pakistan_day(timestamp_ms)
+
 def utc_day(timestamp_ms):
-    return datetime.fromtimestamp(timestamp_ms / 1000, timezone.utc).date().isoformat()
+    """Backward-compatible name; daily accounting uses Pakistan-local dates."""
+    return pakistan_day(timestamp_ms)
+
+def entry_session_open(candle_close_ms):
+    """Entry permission is based on the completed candle's PKT close time."""
+    return session_window_open(datetime.fromtimestamp(candle_close_ms / 1000, timezone.utc))
 
 def _request_json(path):
     request = Request(BASE_URL + path, headers={"User-Agent": "TradeNuroAI-paper/1.0"})
@@ -85,6 +93,8 @@ def default_state():
         "position": None, "day": None, "day_start_equity": STARTING_CASH,
         "daily_locked": False, "realized_pnl": 0.0, "trade_count": 0,
         "day_entry_count": 0, "first_trade_net_pnl": None,
+        "daily_entry_count": 0, "daily_wins": 0, "daily_losses": 0,
+        "daily_trade_stop": False,
         "wins": 0, "losses": 0, "last_candle_time": None, "last_event": "STARTED",
         "updated_at": None
     }
@@ -94,7 +104,9 @@ def load_state(path=STATE_PATH):
         return default_state()
     with path.open("r", encoding="utf-8") as handle:
         state = json.load(handle)
-    required = set(default_state())
+    required = {"schema_version", "symbol", "cash", "position", "day",
+                "day_start_equity", "daily_locked", "realized_pnl", "trade_count",
+                "day_entry_count", "first_trade_net_pnl", "last_candle_time"}
     if not required.issubset(state) or state["schema_version"] != 1:
         raise ValueError("Paper state file is invalid; refusing to reset account state")
     if state["symbol"] != SYMBOL:
@@ -109,11 +121,20 @@ def load_state(path=STATE_PATH):
             raise ValueError(f"Paper state {field} must be finite")
     if float(state["cash"]) < 0 or float(state["day_start_equity"]) <= 0:
         raise ValueError("Paper state cash/equity is outside valid bounds")
+    state.setdefault("daily_entry_count", state.get("day_entry_count", 0))
+    state.setdefault("day_entry_count", state.get("daily_entry_count", 0))
+    if int(state["daily_entry_count"]) != int(state["day_entry_count"]):
+        raise ValueError("Paper state daily entry counters disagree")
+    state.setdefault("daily_wins", 0)
+    state.setdefault("daily_losses", 0)
+    state.setdefault("daily_trade_stop", False)
     if not isinstance(state["daily_locked"], bool):
         raise ValueError("Paper state daily_locked must be boolean")
+    if not isinstance(state["daily_trade_stop"], bool):
+        raise ValueError("Paper state daily_trade_stop must be boolean")
     if not isinstance(state["trade_count"], int) or state["trade_count"] < 0:
         raise ValueError("Paper state trade_count is invalid")
-    attempts = state["day_entry_count"]
+    attempts = state["daily_entry_count"]
     if not isinstance(attempts, int) or not 0 <= attempts <= 2:
         raise ValueError("Paper state daily entry count must be between zero and two")
     first_pnl = state["first_trade_net_pnl"]
@@ -163,8 +184,18 @@ def _close_position(state, raw_price, reason):
     state["realized_pnl"] += pnl
     state["trade_count"] += 1
     state["wins" if pnl > 0 else "losses"] += 1
-    if int(state.get("day_entry_count", 0)) == 1 and state.get("first_trade_net_pnl") is None:
+    attempts = int(state.get("daily_entry_count", state.get("day_entry_count", 0)))
+    state["daily_entry_count"] = attempts
+    state["day_entry_count"] = attempts
+    if pnl > 0:
+        state["daily_wins"] = int(state.get("daily_wins", 0)) + 1
+    elif pnl < 0:
+        state["daily_losses"] = int(state.get("daily_losses", 0)) + 1
+    if attempts == 1 and state.get("first_trade_net_pnl") is None:
         state["first_trade_net_pnl"] = pnl
+    # A win or breakeven ends the day; a second completed trade always ends it.
+    if pnl >= 0 or attempts >= 2:
+        state["daily_trade_stop"] = True
     state["position"] = None
     return {"event": "PAPER_EXIT", "reason": reason, "fill": round(exit_fill, 8),
             "net_pnl": round(pnl, 8), "cash": round(state["cash"], 8)}
@@ -181,7 +212,10 @@ def process_closed_candle(state, hourly, fifteen, five, mark_price,
     if state.get("last_candle_time") is not None and candle_time < int(state["last_candle_time"]):
         raise ValueError("Received stale candle older than persisted state")
     close = float(candle[4])
-    day = pakistan_day(candle_time)
+    candle_close_time = candle_time + 300_000
+    day = pakistan_day(candle_close_time)
+    state["day_entry_count"] = int(state.get("daily_entry_count", state.get("day_entry_count", 0)))
+    state["daily_entry_count"] = state["day_entry_count"]
 
     # At Pakistan midnight, close at the previous session's last stored 5m close.
     if state.get("day") is not None and day != state["day"]:
@@ -191,6 +225,10 @@ def process_closed_candle(state, hourly, fifteen, five, mark_price,
         state["day_start_equity"] = equity(state, close)
         state["daily_locked"] = False
         state["day_entry_count"] = 0
+        state["daily_entry_count"] = 0
+        state["daily_wins"] = 0
+        state["daily_losses"] = 0
+        state["daily_trade_stop"] = False
         state["first_trade_net_pnl"] = None
     elif state.get("day") is None:
         state["day"] = day
@@ -219,9 +257,15 @@ def process_closed_candle(state, hourly, fifteen, five, mark_price,
         if decision.get("action") == "EXIT":
             return _close_position(state, mark_price, decision.get("reason", "strategy_exit"))
 
+    candle_session_open = session_window_open(
+        datetime.fromtimestamp(candle_close_time / 1000, timezone.utc)
+    )
+    session_open = bool(session_open) and candle_session_open
     if (state.get("position") is None and allow_entries and session_open
-            and entry_allowed(int(state.get("day_entry_count", 0)),
+            and entry_allowed(int(state.get("daily_entry_count", 0)),
                               state.get("first_trade_net_pnl"))
+            and not state.get("daily_trade_stop", False)
+            and int(state.get("daily_entry_count", 0)) < 2
             and not state["daily_locked"]):
         decision = evaluate_day_setup(hourly, fifteen, five)
         atr_value = float(decision.get("atr") or 0.0)
@@ -237,7 +281,8 @@ def process_closed_candle(state, hourly, fifteen, five, mark_price,
             entry_cost = entry_fill * qty + entry_fee
             if qty > 0 and entry_cost <= state["cash"]:
                 state["cash"] -= entry_cost
-                state["day_entry_count"] = int(state.get("day_entry_count", 0)) + 1
+                state["day_entry_count"] = int(state.get("daily_entry_count", 0)) + 1
+                state["daily_entry_count"] = state["day_entry_count"]
                 target = raw_entry + STOP_ATR_MULTIPLE * REWARD_RISK * atr_value
                 state["position"] = {
                     "qty": qty, "entry_fill": entry_fill, "entry_cost": entry_cost,
@@ -250,7 +295,9 @@ def process_closed_candle(state, hourly, fifteen, five, mark_price,
                         "target": round(target, 8), "fee": round(entry_fee, 8)}
     state["last_event"] = "KILL_SWITCH_ENTRIES_DISABLED" if not allow_entries else (
         "DAILY_LOSS_LOCK" if state["daily_locked"] else
-        ("OUTSIDE_SESSION" if not session_open else "DAILY_TRADE_RULE_LOCK" if not entry_allowed(int(state.get("day_entry_count", 0)), state.get("first_trade_net_pnl")) else "HOLD"))
+        ("DAILY_TRADE_LIMIT_REACHED" if state.get("daily_trade_stop", False) or
+         int(state.get("daily_entry_count", 0)) >= 2 else
+         "OUTSIDE_SESSION" if not session_open else "HOLD"))
     return {"event": state["last_event"]}
 
 def write_health(state, status, error=None, path=HEALTH_PATH):
