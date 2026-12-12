@@ -4,7 +4,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tradenuro.session_rules import entry_allowed, session_window_open, pakistan_day\nfrom datetime import datetime, timezone, timedelta\n\nfrom tradenuro.day_paper_service import (
+from tradenuro.session_rules import entry_allowed, session_window_open, pakistan_day
+from datetime import datetime, timezone, timedelta
+
+from tradenuro.day_paper_service import (
     default_state, load_state, save_state, process_closed_candle,
     kill_switch_active, fetch_closed_candles
 )
@@ -16,7 +19,28 @@ def candles(n, interval, start=0, price=100.0):
         rows.append([start + i * interval, p, p + 0.2, p - 0.2, p, 1000.0])
     return rows
 
-class DayPaperServiceTests(unittest.TestCase):\n    def test_daily_attempt_rule_allows_second_only_after_first_loss(self):\n        self.assertTrue(entry_allowed(0, None))\n        self.assertTrue(entry_allowed(1, -0.25))\n        self.assertFalse(entry_allowed(1, 0.01))\n        self.assertFalse(entry_allowed(1, 0.0))\n        self.assertFalse(entry_allowed(2, -1.0))\n\n    def test_session_is_exactly_one_hour_in_pakistan_time_and_fails_closed(self):\n        pkt = timezone(timedelta(hours=5))\n        with patch.dict("os.environ", {"TRADENURO_SESSION_START_PK": "10:00"}):\n            self.assertTrue(session_window_open(datetime(2026, 1, 1, 10, 0, tzinfo=pkt)))\n            self.assertTrue(session_window_open(datetime(2026, 1, 1, 10, 59, tzinfo=pkt)))\n            self.assertFalse(session_window_open(datetime(2026, 1, 1, 11, 0, tzinfo=pkt)))\n        with patch.dict("os.environ", {}, clear=True):\n            self.assertFalse(session_window_open(datetime(2026, 1, 1, 10, 30, tzinfo=pkt)))\n\n    def test_day_key_uses_pakistan_midnight(self):\n        # 19:30 UTC is 00:30 on the following calendar day in Pakistan.\n        stamp = int(datetime(2026, 1, 1, 19, 30, tzinfo=timezone.utc).timestamp() * 1000)\n        self.assertEqual(pakistan_day(stamp), "2026-01-02")\n
+class DayPaperServiceTests(unittest.TestCase):
+    def test_daily_attempt_rule_allows_second_only_after_first_loss(self):
+        self.assertTrue(entry_allowed(0, None))
+        self.assertTrue(entry_allowed(1, -0.25))
+        self.assertFalse(entry_allowed(1, 0.01))
+        self.assertFalse(entry_allowed(1, 0.0))
+        self.assertFalse(entry_allowed(2, -1.0))
+
+    def test_session_is_exactly_one_hour_in_pakistan_time_and_fails_closed(self):
+        pkt = timezone(timedelta(hours=5))
+        with patch.dict("os.environ", {"TRADENURO_SESSION_START_PK": "10:00"}):
+            self.assertTrue(session_window_open(datetime(2026, 1, 1, 10, 0, tzinfo=pkt)))
+            self.assertTrue(session_window_open(datetime(2026, 1, 1, 10, 59, tzinfo=pkt)))
+            self.assertFalse(session_window_open(datetime(2026, 1, 1, 11, 0, tzinfo=pkt)))
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertFalse(session_window_open(datetime(2026, 1, 1, 10, 30, tzinfo=pkt)))
+
+    def test_day_key_uses_pakistan_midnight(self):
+        # 19:30 UTC is 00:30 on the following calendar day in Pakistan.
+        stamp = int(datetime(2026, 1, 1, 19, 30, tzinfo=timezone.utc).timestamp() * 1000)
+        self.assertEqual(pakistan_day(stamp), "2026-01-02")
+
     def inputs(self):
         return (candles(70, 3_600_000), candles(120, 900_000),
                 candles(100, 300_000))
