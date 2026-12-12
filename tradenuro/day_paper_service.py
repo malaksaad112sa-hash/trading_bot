@@ -1,5 +1,6 @@
 """Continuous live-market-data paper trader. Public endpoints only; never submits orders."""
 import json
+import math
 import os
 import signal
 import time
@@ -92,7 +93,7 @@ def load_state(path=STATE_PATH):
         raise ValueError("Paper state file is invalid; refusing to reset account state")
     if state["symbol"] != SYMBOL:
         raise ValueError("Paper state symbol mismatch; refusing to use another account")
-    if not __import__("math").isfinite(float(state["cash"])) or float(state["cash"]) < 0:
+    if not math.isfinite(float(state["cash"])) or float(state["cash"]) < 0:
         raise ValueError("Paper state cash must be finite and non-negative")
     return state
 
