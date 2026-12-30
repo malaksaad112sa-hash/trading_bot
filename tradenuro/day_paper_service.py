@@ -9,7 +9,9 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 
 from .day_strategy import evaluate_day_setup
-from .session_rules import entry_allowed, session_window_open, pakistan_day
+from .session_rules import (
+    MAX_DAILY_ENTRIES, entry_allowed, session_window_open, pakistan_day
+)
 
 SYMBOL = os.getenv("TRADENURO_SYMBOL", "BTCUSDT").upper()
 STARTING_CASH = float(os.getenv("TRADENURO_STARTING_CASH", "100"))
@@ -114,13 +116,13 @@ def load_state(path=STATE_PATH):
     if not isinstance(state["trade_count"], int) or state["trade_count"] < 0:
         raise ValueError("Paper state trade_count is invalid")
     attempts = state["day_entry_count"]
-    if not isinstance(attempts, int) or not 0 <= attempts <= 2:
-        raise ValueError("Paper state daily entry count must be between zero and two")
+    if not isinstance(attempts, int) or not 0 <= attempts <= MAX_DAILY_ENTRIES:
+        raise ValueError(
+            f"Paper state daily entry count must be between zero and {MAX_DAILY_ENTRIES}"
+        )
     first_pnl = state["first_trade_net_pnl"]
     if first_pnl is not None and not math.isfinite(float(first_pnl)):
         raise ValueError("Paper state first-trade PnL must be finite")
-    if attempts == 2 and (first_pnl is None or float(first_pnl) >= 0):
-        raise ValueError("Second daily entry requires a first-trade net loss")
     position = state["position"]
     if position is not None:
         required_position = {"qty", "entry_fill", "entry_cost", "stop", "target", "opened_at"}
