@@ -42,7 +42,8 @@ python -m unittest discover -s tests -v
 
 
 ## User-selected daily execution rules (paper-only)
-- Daily rule: first completed trade decides whether a second attempt is allowed. A net loss (after simulated fees and slippage) permits exactly one second attempt; a win or breakeven ends entries for that Pakistan calendar day. No more than two entries per Pakistan day.
+- Daily cap: up to 30 entries per Pakistan calendar day. This is a maximum, not a target or quota; the strategy must still produce a valid setup. The first trade's outcome no longer blocks later valid entries.
 - Session: exactly one configurable 60-minute window in Pakistan Standard Time (PKT, UTC+5), set with `TRADENURO_SESSION_START_PK=HH:MM`. The service fails closed and will not open new positions if this variable is missing or invalid. Existing paper positions continue to be managed outside the entry window; daily rollover uses Pakistan midnight.
-- Example configuration only: `TRADENURO_SESSION_START_PK=10:00` means 10:00–10:59 PKT. Choose the actual start time before enabling paper entries.
-- Tests: `tests/test_day_paper_service.py` covers the loss-only second attempt, the one-hour session boundary, fail-closed behavior, and PKT day boundary.
+- Frequency constraint: because decisions use closed 5-minute candles and the session is one hour, there are at most 12 decision points in the session. Actual entries will usually be fewer because a position must close before another can open. Reaching 20–30 trades would require a longer session and/or a faster, separately validated execution timeframe.
+- Safety remains unchanged: 0.5% equity risk budget per trade, 25% notional cap, 2% daily loss lock, kill switch, and paper-only execution.
+- Tests: `tests/test_day_paper_service.py` covers the 30-entry cap, outcome-independent re-entry, the one-hour session boundary, fail-closed behavior, and PKT day boundary.
