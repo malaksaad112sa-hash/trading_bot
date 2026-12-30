@@ -30,6 +30,13 @@ Latest 90-day BTCUSDT test: 68 trades, final equity 95.096 USDT from 100 (-4.904
 ## Research interpretation
 Passing unit tests validates software behavior, not profitability. Evaluate the held-out segment after realistic costs. A strategy should not advance if holdout results are negative after costs, materially underperform buy-and-hold without a drawdown benefit, have too few trades for inference, or show unstable profit factor. No optimization on the holdout segment.
 
+## Paper execution lifecycle research component
+- `tradenuro/paper_execution.py` is an isolated, deterministic paper order/position lifecycle module inspired by Hummingbot architecture; no upstream source was copied.
+- Tracks pending, partial, filled, cancelled and rejected paper orders; aggregates partial fills at weighted-average prices; allocates entry fees proportionally on partial exits; and ignores duplicate fill-event IDs.
+- Includes a time-exit predicate and conservative stop-first collision resolution.
+- Tests: `tests/test_paper_execution.py`.
+- This module is not yet integrated into the running paper service. The existing service remains the active paper engine until integration and restart-recovery tests are complete.
+
 ## Tests
 ```bash
 python -m unittest discover -s tests -v
