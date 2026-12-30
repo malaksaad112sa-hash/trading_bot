@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "symbol": "BTCUSDT",
   "cash": 100,
   "position": null,
@@ -12,13 +12,21 @@
   "first_trade_net_pnl": null,
   "wins": 0,
   "losses": 0,
-  "last_candle_time": 1798624500000,
-  "last_event": "DUPLICATE_CANDLE_IGNORED",
-  "updated_at": "2026-12-30T10:03:19.064242+00:00",
-  "last_candle_close": 48660.4,
-  "last_mark": 48670.6,
+  "last_candle_time": 1798625100000,
+  "last_event": "OUTSIDE_SESSION",
+  "updated_at": "2026-12-30T10:14:46.405987+00:00",
+  "last_candle_close": 48714.0,
+  "last_mark": 48687.0,
   "daily_entry_count": 0,
   "daily_wins": 0,
   "daily_losses": 0,
-  "daily_trade_stop": false
+  "daily_trade_stop": false,
+  "execution_engine": {
+    "schema_version": 1,
+    "fee_rate": 0.001,
+    "orders": {},
+    "position": null,
+    "realized_pnl": 0.0,
+    "processed_event_ids": []
+  }
 }
