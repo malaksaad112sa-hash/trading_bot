@@ -17,6 +17,9 @@ class PaperOrder:
     filled_quantity: float = 0.0
     average_fill_price: float = 0.0
     fees_paid: float = 0.0
+    stop_price: float | None = None
+    target_price: float | None = None
+    opened_at_ms: int = 0
 
     @property
     def remaining_quantity(self):
@@ -114,12 +117,11 @@ class PaperExecution:
                 self.position = PaperPosition(
                     quantity=0.0, entry_notional=0.0, entry_fees_remaining=0.0,
                     opened_at_ms=0, stop_price=0.0, target_price=0.0)
-            # Protective levels are attached to the order at submission by the caller.
-            order_stop = getattr(order, "stop_price", None)
-            order_target = getattr(order, "target_price", None)
+            if not order.stop_price < price < order.target_price:
+                raise ValueError("entry fill must be between stop and target")
             if self.position.quantity == 0:
-                self.position.stop_price = order_stop
-                self.position.target_price = order_target
+                self.position.stop_price = order.stop_price
+                self.position.target_price = order.target_price
                 self.position.opened_at_ms = order.opened_at_ms
             self.position.quantity += quantity
             self.position.entry_notional += quantity * price
