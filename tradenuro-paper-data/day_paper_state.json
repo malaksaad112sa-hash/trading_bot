@@ -13,7 +13,7 @@
   "wins": 0,
   "losses": 0,
   "last_candle_time": 1798623900000,
-  "last_event": "OUTSIDE_SESSION",
+  "last_event": "DUPLICATE_CANDLE_IGNORED",
   "updated_at": "2026-12-30T09:52:18.959383+00:00",
   "last_candle_close": 48623.5,
   "last_mark": 48641.2,
