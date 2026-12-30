@@ -34,6 +34,7 @@ Passing unit tests validates software behavior, not profitability. Evaluate the 
 - `tradenuro/paper_execution.py` is an isolated, deterministic paper order/position lifecycle module inspired by Hummingbot architecture; no upstream source was copied.
 - Tracks pending, partial, filled, cancelled and rejected paper orders; aggregates partial fills at weighted-average prices; allocates entry fees proportionally on partial exits; and ignores duplicate fill-event IDs.
 - Includes a time-exit predicate and conservative stop-first collision resolution.
+- Includes versioned JSON-compatible snapshots and fail-closed restoration checks for orders, positions, realized PnL, and processed fill-event IDs; restart tests cover partial entry/exit fills and duplicate-event recovery.
 - Tests: `tests/test_paper_execution.py`.
 - This module is not yet integrated into the running paper service. The existing service remains the active paper engine until integration and restart-recovery tests are complete.
 
