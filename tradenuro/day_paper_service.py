@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 
 from .day_strategy import evaluate_day_setup
+from .paper_execution import PaperExecution
 from .session_rules import (
     MAX_DAILY_ENTRIES, entry_allowed, session_window_open, pakistan_day
 )
@@ -83,7 +84,8 @@ def fetch_mark_price(symbol=SYMBOL):
 
 def default_state():
     return {
-        "schema_version": 1, "symbol": SYMBOL, "cash": STARTING_CASH,
+        "schema_version": 2, "symbol": SYMBOL, "cash": STARTING_CASH,
+        "execution_engine": PaperExecution(fee_rate=FEE_RATE).to_state(),
         "position": None, "day": None, "day_start_equity": STARTING_CASH,
         "daily_locked": False, "realized_pnl": 0.0, "trade_count": 0,
         "day_entry_count": 0, "first_trade_net_pnl": None,
@@ -96,8 +98,8 @@ def load_state(path=STATE_PATH):
         return default_state()
     with path.open("r", encoding="utf-8") as handle:
         state = json.load(handle)
-    required = set(default_state())
-    if not required.issubset(state) or state["schema_version"] != 1:
+    required = set(default_state()) - {"execution_engine"}
+    if not required.issubset(state) or state.get("schema_version") not in {1, 2}:
         raise ValueError("Paper state file is invalid; refusing to reset account state")
     if state["symbol"] != SYMBOL:
         raise ValueError("Paper state symbol mismatch; refusing to use another account")
@@ -137,10 +139,57 @@ def load_state(path=STATE_PATH):
             raise ValueError("Paper position values must be finite")
         if qty <= 0 or entry <= 0 or cost <= 0 or not stop < entry < target:
             raise ValueError("Paper position violates quantity/price invariants")
+    if state["schema_version"] == 1:
+        # One-time migration of the existing simple paper account into the
+        # order/fill ledger. Refuse migration if legacy cost accounting disagrees.
+        engine = PaperExecution(fee_rate=FEE_RATE)
+        legacy_position = state.get("position")
+        if legacy_position is not None:
+            order_id = f"migration-entry-{int(legacy_position['opened_at'])}"
+            engine.submit_entry(
+                order_id, float(legacy_position["qty"]),
+                float(legacy_position["stop"]), float(legacy_position["target"]),
+                opened_at_ms=int(legacy_position["opened_at"]),
+            )
+            engine.apply_fill(
+                order_id, f"migration-fill-{int(legacy_position['opened_at'])}",
+                float(legacy_position["qty"]), float(legacy_position["entry_fill"]),
+            )
+            expected_cost = (engine.position.entry_notional
+                             + engine.position.entry_fees_remaining)
+            if not math.isclose(expected_cost, float(legacy_position["entry_cost"]),
+                                rel_tol=1e-8, abs_tol=1e-8):
+                raise ValueError("Legacy position cost does not reconcile; refusing ledger migration")
+        engine.realized_pnl = float(state["realized_pnl"])
+        state["execution_engine"] = engine.to_state()
+        state["schema_version"] = 2
+    else:
+        if "execution_engine" not in state:
+            raise ValueError("Paper execution ledger missing; refusing to reset account")
+        engine = PaperExecution.from_state(state["execution_engine"])
+        legacy_position = state.get("position")
+        if (legacy_position is None) != (engine.position is None):
+            raise ValueError("Legacy position and execution ledger disagree")
+        if legacy_position is not None:
+            if (not math.isclose(float(legacy_position["qty"]), engine.position.quantity,
+                                 rel_tol=1e-8, abs_tol=1e-10)
+                    or not math.isclose(float(legacy_position["entry_fill"]),
+                                        engine.position.average_entry_price,
+                                        rel_tol=1e-8, abs_tol=1e-8)
+                    or not math.isclose(float(legacy_position["entry_cost"]),
+                                        engine.position.entry_notional + engine.position.entry_fees_remaining,
+                                        rel_tol=1e-8, abs_tol=1e-8)):
+                raise ValueError("Legacy position and execution ledger values disagree")
+        if not math.isclose(float(state["realized_pnl"]), engine.realized_pnl,
+                            rel_tol=1e-8, abs_tol=1e-8):
+            raise ValueError("Paper realised PnL and execution ledger disagree")
     return state
 
 def save_state(state, path=STATE_PATH):
     path.parent.mkdir(parents=True, exist_ok=True)
+    if state.get("schema_version") != 2 or "execution_engine" not in state:
+        raise ValueError("Refusing to persist paper state without execution ledger")
+    PaperExecution.from_state(state["execution_engine"])
     temp = path.with_suffix(path.suffix + ".tmp")
     with temp.open("w", encoding="utf-8") as handle:
         json.dump(state, handle, indent=2)
@@ -160,7 +209,15 @@ def _close_position(state, raw_price, reason):
     exit_fill = raw_price * (1.0 - SLIPPAGE_RATE)
     exit_fee = exit_fill * position["qty"] * FEE_RATE
     proceeds = exit_fill * position["qty"] - exit_fee
+    engine = PaperExecution.from_state(state["execution_engine"])
+    exit_order_id = f"exit-{int(state.get('last_candle_time') or position['opened_at'])}-{state['trade_count']}"
+    engine.submit_exit(exit_order_id, position["qty"])
+    engine.apply_fill(exit_order_id, f"fill-{exit_order_id}", position["qty"], exit_fill)
     pnl = proceeds - position["entry_cost"]
+    if not math.isclose(engine.realized_pnl, float(state["realized_pnl"]) + pnl,
+                        rel_tol=1e-8, abs_tol=1e-8):
+        raise ValueError("Paper exit PnL does not reconcile with execution ledger")
+    state["execution_engine"] = engine.to_state()
     state["cash"] += proceeds
     state["realized_pnl"] += pnl
     state["trade_count"] += 1
@@ -237,7 +294,12 @@ def process_closed_candle(state, hourly, fifteen, five, mark_price,
             qty = min(qty_risk, qty_cap)
             entry_fee = entry_fill * qty * FEE_RATE
             entry_cost = entry_fill * qty + entry_fee
-            if qty > 0 and entry_cost <= state["cash"]:
+            if qty > 0 and entry_cost <= state["cash"] and stop < entry_fill < target:
+                engine = PaperExecution.from_state(state["execution_engine"])
+                entry_order_id = f"entry-{candle_time}"
+                engine.submit_entry(entry_order_id, qty, stop, target, opened_at_ms=candle_time)
+                engine.apply_fill(entry_order_id, f"fill-{entry_order_id}", qty, entry_fill)
+                state["execution_engine"] = engine.to_state()
                 state["cash"] -= entry_cost
                 state["day_entry_count"] = int(state.get("day_entry_count", 0)) + 1
                 target = raw_entry + STOP_ATR_MULTIPLE * REWARD_RISK * atr_value
