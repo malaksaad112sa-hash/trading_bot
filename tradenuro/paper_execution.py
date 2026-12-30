@@ -189,3 +189,134 @@ class PaperExecution:
         if target_hit:
             return "take_profit"
         return None
+
+
+    def to_state(self):
+        """Return a JSON-compatible snapshot for durable paper-only recovery."""
+        return {
+            "schema_version": 1,
+            "fee_rate": self.fee_rate,
+            "orders": {
+                order_id: {
+                    "order_id": order.order_id,
+                    "side": order.side,
+                    "quantity": order.quantity,
+                    "status": order.status,
+                    "filled_quantity": order.filled_quantity,
+                    "average_fill_price": order.average_fill_price,
+                    "fees_paid": order.fees_paid,
+                    "stop_price": order.stop_price,
+                    "target_price": order.target_price,
+                    "opened_at_ms": order.opened_at_ms,
+                }
+                for order_id, order in self.orders.items()
+            },
+            "position": None if self.position is None else {
+                "quantity": self.position.quantity,
+                "entry_notional": self.position.entry_notional,
+                "entry_fees_remaining": self.position.entry_fees_remaining,
+                "opened_at_ms": self.position.opened_at_ms,
+                "stop_price": self.position.stop_price,
+                "target_price": self.position.target_price,
+            },
+            "realized_pnl": self.realized_pnl,
+            "processed_event_ids": sorted(self.processed_event_ids),
+        }
+
+    @classmethod
+    def from_state(cls, state):
+        """Restore a snapshot only after validating its schema and invariants."""
+        if not isinstance(state, dict) or state.get("schema_version") != 1:
+            raise ValueError("unsupported or invalid paper execution state")
+        required = {"fee_rate", "orders", "position", "realized_pnl", "processed_event_ids"}
+        if not required.issubset(state):
+            raise ValueError("paper execution state is incomplete")
+        engine = cls(fee_rate=float(state["fee_rate"]))
+        realized = float(state["realized_pnl"])
+        if not math.isfinite(realized):
+            raise ValueError("realized_pnl must be finite")
+        raw_orders = state["orders"]
+        if not isinstance(raw_orders, dict):
+            raise ValueError("orders must be a mapping")
+        for order_id, raw in raw_orders.items():
+            if not isinstance(raw, dict) or raw.get("order_id") != order_id:
+                raise ValueError("order identity is invalid")
+            try:
+                order = PaperOrder(
+                    order_id=order_id,
+                    side=raw["side"],
+                    quantity=float(raw["quantity"]),
+                    status=raw["status"],
+                    filled_quantity=float(raw["filled_quantity"]),
+                    average_fill_price=float(raw["average_fill_price"]),
+                    fees_paid=float(raw["fees_paid"]),
+                    stop_price=None if raw.get("stop_price") is None else float(raw["stop_price"]),
+                    target_price=None if raw.get("target_price") is None else float(raw["target_price"]),
+                    opened_at_ms=raw["opened_at_ms"],
+                )
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError("order state is incomplete or invalid") from exc
+            numbers = (order.quantity, order.filled_quantity, order.average_fill_price, order.fees_paid)
+            if (order.side not in {"ENTRY", "EXIT"}
+                    or order.status not in {"PENDING", "PARTIAL", "FILLED", "CANCELLED", "REJECTED"}
+                    or not all(math.isfinite(x) for x in numbers)
+                    or order.quantity <= 0 or order.filled_quantity < 0
+                    or order.filled_quantity > order.quantity + 1e-12
+                    or order.average_fill_price < 0 or order.fees_paid < 0
+                    or not isinstance(order.opened_at_ms, int) or order.opened_at_ms < 0):
+                raise ValueError("order state violates numeric or status invariants")
+            remaining = order.quantity - order.filled_quantity
+            if order.status == "FILLED" and remaining > 1e-12:
+                raise ValueError("filled order has remaining quantity")
+            if order.status == "PENDING" and order.filled_quantity > 1e-12:
+                raise ValueError("pending order contains fills")
+            if order.status == "PARTIAL" and not (order.filled_quantity > 0 and remaining > 1e-12):
+                raise ValueError("partial order quantities are inconsistent")
+            if order.filled_quantity > 0 and order.average_fill_price <= 0:
+                raise ValueError("filled order has no average fill price")
+            if order.side == "ENTRY":
+                if (order.stop_price is None or order.target_price is None
+                        or not math.isfinite(order.stop_price) or not math.isfinite(order.target_price)
+                        or order.stop_price <= 0 or order.stop_price >= order.target_price):
+                    raise ValueError("entry protective levels are invalid")
+            elif order.stop_price is not None or order.target_price is not None:
+                raise ValueError("exit order must not define entry protective levels")
+            engine.orders[order_id] = order
+
+        raw_position = state["position"]
+        if raw_position is not None:
+            if not isinstance(raw_position, dict):
+                raise ValueError("position must be a mapping or null")
+            try:
+                position = PaperPosition(
+                    quantity=float(raw_position["quantity"]),
+                    entry_notional=float(raw_position["entry_notional"]),
+                    entry_fees_remaining=float(raw_position["entry_fees_remaining"]),
+                    opened_at_ms=raw_position["opened_at_ms"],
+                    stop_price=float(raw_position["stop_price"]),
+                    target_price=float(raw_position["target_price"]),
+                )
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError("position state is incomplete or invalid") from exc
+            values = (position.quantity, position.entry_notional, position.entry_fees_remaining,
+                      position.stop_price, position.target_price)
+            if (not all(math.isfinite(x) for x in values)
+                    or position.quantity <= 0 or position.entry_notional <= 0
+                    or position.entry_fees_remaining < 0
+                    or not isinstance(position.opened_at_ms, int) or position.opened_at_ms < 0
+                    or position.stop_price <= 0 or position.stop_price >= position.target_price):
+                raise ValueError("position state violates invariants")
+            engine.position = position
+
+        event_ids = state["processed_event_ids"]
+        if (not isinstance(event_ids, list)
+                or any(not isinstance(x, str) or not x.strip() for x in event_ids)
+                or len(set(event_ids)) != len(event_ids)):
+            raise ValueError("processed event IDs are invalid")
+        engine.processed_event_ids = set(event_ids)
+        engine.realized_pnl = realized
+        if engine.position is None and any(
+                order.side == "EXIT" and order.status in {"PENDING", "PARTIAL"}
+                for order in engine.orders.values()):
+            raise ValueError("active exit order has no open position")
+        return engine
