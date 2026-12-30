@@ -3,19 +3,20 @@ import os
 from datetime import datetime, timedelta, timezone
 
 PKT = timezone(timedelta(hours=5))
+MAX_DAILY_ENTRIES = 30
 
 
 def pakistan_day(timestamp_ms):
     return datetime.fromtimestamp(timestamp_ms / 1000, PKT).date().isoformat()
 
 
-def entry_allowed(day_entry_count, first_trade_net_pnl):
-    """First attempt is allowed; second only after first attempt closes at a net loss."""
-    if day_entry_count == 0:
-        return True
-    if day_entry_count == 1:
-        return first_trade_net_pnl is not None and float(first_trade_net_pnl) < 0
-    return False
+def entry_allowed(day_entry_count, first_trade_net_pnl=None):
+    """Allow up to 30 valid entries per PKT day; never force a trade."""
+    try:
+        count = int(day_entry_count)
+    except (TypeError, ValueError):
+        return False
+    return 0 <= count < MAX_DAILY_ENTRIES
 
 
 def session_window_open(now=None, start_override=None):
