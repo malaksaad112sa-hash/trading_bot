@@ -20,12 +20,12 @@ def candles(n, interval, start=0, price=100.0):
     return rows
 
 class DayPaperServiceTests(unittest.TestCase):
-    def test_daily_attempt_rule_allows_second_only_after_first_loss(self):
+    def test_daily_cap_allows_up_to_30_entries_independent_of_pnl(self):
         self.assertTrue(entry_allowed(0, None))
-        self.assertTrue(entry_allowed(1, -0.25))
-        self.assertFalse(entry_allowed(1, 0.01))
-        self.assertFalse(entry_allowed(1, 0.0))
-        self.assertFalse(entry_allowed(2, -1.0))
+        self.assertTrue(entry_allowed(1, 0.25))
+        self.assertTrue(entry_allowed(29, 0.0))
+        self.assertFalse(entry_allowed(30, -1.0))
+        self.assertFalse(entry_allowed(31, None))
 
     def test_session_is_exactly_one_hour_in_pakistan_time_and_fails_closed(self):
         pkt = timezone(timedelta(hours=5))
@@ -136,14 +136,17 @@ class DayPaperServiceTests(unittest.TestCase):
                 load_state(path)
 
 
-    def test_invalid_second_attempt_state_fails_closed(self):
+    def test_state_accepts_30_entries_and_rejects_31(self):
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "bad-attempts.json"
+            path = Path(tmp) / "attempts.json"
             state = default_state()
-            state["day_entry_count"] = 2
+            state["day_entry_count"] = 30
             state["first_trade_net_pnl"] = 0.01
             path.write_text(json.dumps(state), encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "first-trade net loss"):
+            self.assertEqual(load_state(path)["day_entry_count"], 30)
+            state["day_entry_count"] = 31
+            path.write_text(json.dumps(state), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "between zero and 30"):
                 load_state(path)
 
     def test_invalid_open_position_state_fails_closed(self):
@@ -203,7 +206,7 @@ class DayPaperServiceTests(unittest.TestCase):
             self.assertNotEqual(third["event"], "PAPER_BUY")
             self.assertEqual(state["day_entry_count"], 2)
 
-    def test_end_to_end_first_trade_win_blocks_second_attempt(self):
+    def test_end_to_end_first_trade_win_does_not_block_second_entry(self):
         h, m15, m5 = self.inputs()
         state = default_state()
         m5[-1][0] = 2_000_000
@@ -223,9 +226,9 @@ class DayPaperServiceTests(unittest.TestCase):
             m5[-1][2] = 101.0
             m5[-1][3] = 98.0
             m5[-1][4] = 100.0
-            blocked = process_closed_candle(state, h, m15, m5, 100.0)
-            self.assertNotEqual(blocked["event"], "PAPER_BUY")
-            self.assertEqual(state["day_entry_count"], 1)
+            second = process_closed_candle(state, h, m15, m5, 100.0)
+            self.assertEqual(second["event"], "PAPER_BUY")
+            self.assertEqual(state["day_entry_count"], 2)
 
 if __name__ == "__main__":
     unittest.main()
