@@ -113,12 +113,12 @@ class PaperExecution:
 
         fee = quantity * price * self.fee_rate
         if order.side == "ENTRY":
+            if not order.stop_price < price < order.target_price:
+                raise ValueError("entry fill must be between stop and target")
             if self.position is None:
                 self.position = PaperPosition(
                     quantity=0.0, entry_notional=0.0, entry_fees_remaining=0.0,
                     opened_at_ms=0, stop_price=0.0, target_price=0.0)
-            if not order.stop_price < price < order.target_price:
-                raise ValueError("entry fill must be between stop and target")
             if self.position.quantity == 0:
                 self.position.stop_price = order.stop_price
                 self.position.target_price = order.target_price
