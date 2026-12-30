@@ -61,7 +61,7 @@ class PaperExecution:
         self.orders[order_id] = order
         return order
 
-    def submit_entry(self, order_id, quantity, stop_price, target_price):
+    def submit_entry(self, order_id, quantity, stop_price, target_price, opened_at_ms=0):
         if self.position is not None:
             raise ValueError("cannot submit entry while a position is open")
         if any(o.side == "ENTRY" and o.status in {"PENDING", "PARTIAL"}
@@ -71,7 +71,13 @@ class PaperExecution:
             raise ValueError("stop and target must be finite and positive")
         if stop_price >= target_price:
             raise ValueError("stop must be below target for long-only Spot")
-        return self._new_order(order_id, "ENTRY", quantity)
+        if not isinstance(opened_at_ms, int) or opened_at_ms < 0:
+            raise ValueError("opened_at_ms must be a non-negative integer")
+        order = self._new_order(order_id, "ENTRY", quantity)
+        order.stop_price = float(stop_price)
+        order.target_price = float(target_price)
+        order.opened_at_ms = opened_at_ms
+        return order
 
     def submit_exit(self, order_id, quantity=None):
         if self.position is None or self.position.quantity <= 0:
@@ -114,7 +120,7 @@ class PaperExecution:
             if self.position.quantity == 0:
                 self.position.stop_price = order_stop
                 self.position.target_price = order_target
-                self.position.opened_at_ms = 0
+                self.position.opened_at_ms = order.opened_at_ms
             self.position.quantity += quantity
             self.position.entry_notional += quantity * price
             self.position.entry_fees_remaining += fee
