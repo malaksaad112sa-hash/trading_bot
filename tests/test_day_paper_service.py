@@ -7,6 +7,7 @@ from unittest.mock import patch
 from tradenuro.session_rules import entry_allowed, session_window_open, pakistan_day
 from datetime import datetime, timezone, timedelta
 
+from tradenuro.paper_execution import PaperExecution
 from tradenuro.day_paper_service import (
     default_state, load_state, save_state, process_closed_candle,
     kill_switch_active, fetch_closed_candles
@@ -93,6 +94,10 @@ class DayPaperServiceTests(unittest.TestCase):
             "qty": 0.1, "entry_fill": 100.0, "entry_cost": 10.01,
             "stop": 100.0, "target": 101.0, "opened_at": 0, "setup": "test"
         }
+        ledger = PaperExecution(fee_rate=0.001)
+        ledger.submit_entry("seed-entry", 0.1, 100.0, 101.0, opened_at_ms=0)
+        ledger.apply_fill("seed-entry", "seed-fill", 0.1, 100.0)
+        state["execution_engine"] = ledger.to_state()
         m5[-1][3] = 99.0
         m5[-1][2] = 102.0
         event = process_closed_candle(state, h, m15, m5, 100.5)
@@ -229,6 +234,53 @@ class DayPaperServiceTests(unittest.TestCase):
             second = process_closed_candle(state, h, m15, m5, 100.0)
             self.assertEqual(second["event"], "PAPER_BUY")
             self.assertEqual(state["day_entry_count"], 2)
+
+
+    def test_legacy_state_migrates_to_versioned_execution_ledger(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "legacy.json"
+            state = default_state()
+            state.pop("execution_engine")
+            state["schema_version"] = 1
+            state["cash"] = 97.0
+            state["realized_pnl"] = -3.0
+            path.write_text(json.dumps(state), encoding="utf-8")
+            migrated = load_state(path)
+            self.assertEqual(migrated["schema_version"], 2)
+            self.assertAlmostEqual(
+                PaperExecution.from_state(migrated["execution_engine"]).realized_pnl, -3.0
+            )
+
+    def test_legacy_open_position_migrates_without_changing_cost_basis(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "legacy-open.json"
+            state = default_state()
+            state.pop("execution_engine")
+            state["schema_version"] = 1
+            state["position"] = {
+                "qty": 0.1, "entry_fill": 100.0, "entry_cost": 10.01,
+                "stop": 95.0, "target": 110.0, "opened_at": 1234, "setup": "legacy"
+            }
+            path.write_text(json.dumps(state), encoding="utf-8")
+            migrated = load_state(path)
+            ledger = PaperExecution.from_state(migrated["execution_engine"])
+            self.assertAlmostEqual(ledger.position.quantity, 0.1)
+            self.assertAlmostEqual(ledger.position.average_entry_price, 100.0)
+            self.assertAlmostEqual(
+                ledger.position.entry_notional + ledger.position.entry_fees_remaining, 10.01
+            )
+
+    def test_state_rejects_ledger_position_mismatch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "mismatch.json"
+            state = default_state()
+            state["position"] = {
+                "qty": 0.1, "entry_fill": 100.0, "entry_cost": 10.01,
+                "stop": 95.0, "target": 110.0, "opened_at": 1234, "setup": "mismatch"
+            }
+            path.write_text(json.dumps(state), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "position and execution ledger disagree"):
+                load_state(path)
 
 if __name__ == "__main__":
     unittest.main()
