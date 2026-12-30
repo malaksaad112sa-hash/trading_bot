@@ -60,7 +60,7 @@ The current research report in `tradenuro/README.md` is negative: the latest 90-
 
 The old root `main.py` is a legacy prototype and is not the architecture to extend. The modular `tradenuro/` package is the research baseline. Avoid treating the old script as a second live-capable engine.
 
-## Integration decisions
+## Implemented paper lifecycle component (2026-12-30)\n\nAdded `tradenuro/paper_execution.py` as an independently implemented, paper-only order/position lifecycle module, drawing architectural inspiration from Hummingbot without copying its source. It tracks pending/partial/filled/cancelled/rejected orders, weighted-average partial fills, fee allocation, partial exits, realized net PnL, duplicate fill-event idempotency, a time-exit predicate, and conservative stop-first barrier collisions. Tests are in `tests/test_paper_execution.py`. This component is currently isolated and is **not yet wired into `day_paper_service.py`**; integration is a separate step after interface and restart-persistence review.\n\n## Integration decisions
 
 | Area | Reference | TradeNuro action |
 |---|---|---|
