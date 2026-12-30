@@ -219,6 +219,16 @@ class DayPaperServiceTests(unittest.TestCase):
                    return_value={"action": "BUY", "atr": 1.0, "setup": "test"}):
             first = process_closed_candle(state, h, m15, m5, 100.0)
             self.assertEqual(first["event"], "PAPER_BUY")
+            ledger = PaperExecution.from_state(state["execution_engine"])
+            self.assertAlmostEqual(ledger.position.quantity, state["position"]["qty"])
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "open-position.json"
+                save_state(state, path)
+                state = load_state(path)
+                self.assertAlmostEqual(
+                    PaperExecution.from_state(state["execution_engine"]).position.quantity,
+                    state["position"]["qty"],
+                )
 
             m5[-1][0] += 300_000
             m5[-1][2] = 105.0
@@ -226,6 +236,9 @@ class DayPaperServiceTests(unittest.TestCase):
             win = process_closed_candle(state, h, m15, m5, 104.0)
             self.assertEqual(win["event"], "PAPER_EXIT")
             self.assertGreater(state["first_trade_net_pnl"], 0)
+            closed_ledger = PaperExecution.from_state(state["execution_engine"])
+            self.assertIsNone(closed_ledger.position)
+            self.assertAlmostEqual(closed_ledger.realized_pnl, state["realized_pnl"])
 
             m5[-1][0] += 300_000
             m5[-1][2] = 101.0
