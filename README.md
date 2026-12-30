@@ -14,7 +14,7 @@ TradeNuro is a BTCUSDT Spot research and paper-trading system. It uses closed-ca
 - Maximum notional exposure: 25% of available cash.
 - Daily loss lock: 2% of start-of-PKT-day equity.
 - Simulated costs: 0.10% fee and 0.05% adverse slippage per side.
-- Daily attempt rule: first attempt allowed; a second attempt only after the first closes at a net loss; never more than two entries per PKT day.
+- Daily entry cap: up to 30 valid entries per PKT day; no forced trades. The one-hour session and 5-minute decision cadence currently limit the theoretical maximum to 12 entry decisions.
 
 The session time is a research setting, not a proven profitable time.
 
@@ -22,7 +22,7 @@ The session time is a research setting, not a proven profitable time.
 
 - `tradenuro/day_strategy.py`: 1h trend filter, 15m breakout/pullback setup, and 5m confirmation.
 - `tradenuro/day_paper_service.py`: closed-candle paper execution, stop/target handling, daily lock, kill switch, and persisted account state.
-- `tradenuro/day_backtest.py`: historical simulation using the same PKT session and daily attempt rules.
+- `tradenuro/day_backtest.py`: historical simulation using the same PKT session and 30-entry daily cap.
 - `tradenuro/session_rules.py`: PKT session and daily entry policy.
 - `.github/workflows/`: automated tests, research runs, and periodic paper scans.
 - `tradenuro-paper-state` branch: durable paper-account JSON and health report for GitHub Actions.
