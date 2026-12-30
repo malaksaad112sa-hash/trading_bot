@@ -294,6 +294,7 @@ def process_closed_candle(state, hourly, fifteen, five, mark_price,
             qty = min(qty_risk, qty_cap)
             entry_fee = entry_fill * qty * FEE_RATE
             entry_cost = entry_fill * qty + entry_fee
+            target = raw_entry + STOP_ATR_MULTIPLE * REWARD_RISK * atr_value
             if qty > 0 and entry_cost <= state["cash"] and stop < entry_fill < target:
                 engine = PaperExecution.from_state(state["execution_engine"])
                 entry_order_id = f"entry-{candle_time}"
@@ -302,7 +303,6 @@ def process_closed_candle(state, hourly, fifteen, five, mark_price,
                 state["execution_engine"] = engine.to_state()
                 state["cash"] -= entry_cost
                 state["day_entry_count"] = int(state.get("day_entry_count", 0)) + 1
-                target = raw_entry + STOP_ATR_MULTIPLE * REWARD_RISK * atr_value
                 state["position"] = {
                     "qty": qty, "entry_fill": entry_fill, "entry_cost": entry_cost,
                     "stop": stop, "target": target, "opened_at": candle_time,
