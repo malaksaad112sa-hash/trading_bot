@@ -95,7 +95,7 @@ class DayPaperServiceTests(unittest.TestCase):
             "stop": 100.0, "target": 101.0, "opened_at": 0, "setup": "test"
         }
         ledger = PaperExecution(fee_rate=0.001)
-        ledger.submit_entry("seed-entry", 0.1, 100.0, 101.0, opened_at_ms=0)
+        ledger.submit_entry("seed-entry", 0.1, 99.0, 101.0, opened_at_ms=0)
         ledger.apply_fill("seed-entry", "seed-fill", 0.1, 100.0)
         state["execution_engine"] = ledger.to_state()
         m5[-1][3] = 99.0
