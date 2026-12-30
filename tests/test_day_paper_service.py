@@ -1,3 +1,4 @@
+import copy
 import json
 import tempfile
 import unittest
@@ -237,6 +238,94 @@ class DayPaperServiceTests(unittest.TestCase):
             blocked = process_closed_candle(state, h, m15, m5, 100.0)
             self.assertNotEqual(blocked["event"], "PAPER_BUY")
             self.assertEqual(state["day_entry_count"], 1)
+
+    def test_mark_price_rejects_non_finite_values(self):
+        from tradenuro.day_paper_service import fetch_mark_price
+        for bad in ("nan", "inf", "-inf"):
+            with patch("tradenuro.day_paper_service._request_json", return_value={"price": bad}):
+                with self.assertRaisesRegex(ValueError, "finite and positive"):
+                    fetch_mark_price()
+
+    def test_process_rejects_bad_mark_or_candle_without_mutating_state(self):
+        h, m15, m5 = self.inputs()
+        for bad_mark, mutate_candle in (
+            (float("nan"), lambda row: None),
+            (100.0, lambda row: row.__setitem__(4, float("nan"))),
+            (100.0, lambda row: row.__setitem__(2, 90.0)),
+        ):
+            state = default_state()
+            before = copy.deepcopy(state)
+            rows = copy.deepcopy(m5)
+            mutate_candle(rows[-1])
+            with self.assertRaises(ValueError):
+                process_closed_candle(state, h, m15, rows, bad_mark)
+            self.assertEqual(state, before)
+
+    def test_load_state_normalizes_numeric_strings_and_rejects_non_dict_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state.json"
+            state = default_state()
+            state.update({"cash": "89.99", "day_start_equity": "100", "realized_pnl": "0"})
+            state["position"] = {
+                "qty": "0.1", "entry_fill": "100", "entry_cost": "10.01",
+                "stop": "90", "target": "120", "opened_at": 0,
+            }
+            path.write_text(json.dumps(state), encoding="utf-8")
+            loaded = load_state(path)
+            self.assertEqual(loaded["cash"], 89.99)
+            for value in (loaded["cash"], loaded["day_start_equity"], loaded["position"]["qty"]):
+                self.assertIs(type(value), float)
+
+            path.write_text("123", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_state(path)
+
+    def test_gap_open_exit_prices_match_backtest_model(self):
+        h, m15, m5 = self.inputs()
+        state = default_state()
+        state["position"] = {
+            "qty": 0.1, "entry_fill": 100.0, "entry_cost": 10.01,
+            "stop": 100.0, "target": 120.0, "opened_at": 0,
+        }
+        row = m5[-1]
+        row[1], row[2], row[3], row[4] = 90.0, 95.0, 88.0, 92.0
+        event = process_closed_candle(state, h, m15, m5, 92.0, allow_entries=False)
+        self.assertEqual(event["reason"], "stop_loss")
+        self.assertEqual(event["fill"], round(90.0 * (1 - 0.0005), 8))
+
+        state = default_state()
+        state["position"] = {
+            "qty": 0.1, "entry_fill": 100.0, "entry_cost": 10.01,
+            "stop": 90.0, "target": 110.0, "opened_at": 0,
+        }
+        row[1], row[2], row[3], row[4] = 115.0, 116.0, 112.0, 114.0
+        event = process_closed_candle(state, h, m15, m5, 114.0, allow_entries=False)
+        self.assertEqual(event["reason"], "take_profit")
+        self.assertEqual(event["fill"], round(115.0 * (1 - 0.0005), 8))
+
+    def test_midnight_exit_uses_last_prior_day_close_and_returns_exit_event(self):
+        h, m15, _ = self.inputs()
+        boundary_open = int(datetime(2026, 1, 1, 18, 55, tzinfo=timezone.utc).timestamp() * 1000)
+        five = candles(20, 300_000, start=boundary_open - 19 * 300_000)
+        five[-2] = [boundary_open, 100.5, 101.2, 100.4, 101.0, 10.0]
+        five[-1] = [boundary_open + 300_000, 101.0, 102.2, 100.8, 102.0, 10.0]
+
+        state = default_state()
+        state.update({
+            "day": "2026-01-01", "last_candle_close": 90.0,
+            "last_candle_time": boundary_open - 300_000, "cash": 50.0,
+        })
+        state["position"] = {
+            "qty": 0.5, "entry_fill": 100.0, "entry_cost": 50.05,
+            "stop": 50.0, "target": 200.0, "opened_at": boundary_open - 3_600_000,
+        }
+        with patch.dict("os.environ", {"TRADENURO_SESSION_START_PK": "21:00"}):
+            event = process_closed_candle(state, h, m15, five, 102.0, allow_entries=False)
+        self.assertEqual(event["reason"], "pkt_day_end")
+        self.assertEqual(event["fill"], round(101.0 * (1 - 0.0005), 8))
+        self.assertEqual(state["last_event"], "PAPER_EXIT")
+        self.assertEqual(state["day"], "2026-01-02")
+        self.assertIsNone(state["position"])
 
 if __name__ == "__main__":
     unittest.main()
