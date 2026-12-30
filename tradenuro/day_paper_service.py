@@ -47,6 +47,28 @@ def _request_json(path):
     with urlopen(request, timeout=15) as response:
         return json.loads(response.read().decode("utf-8"))
 
+def _finite_float(value, label, positive=False):
+    if isinstance(value, bool):
+        raise ValueError(f"{label} must be numeric")
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{label} must be numeric") from exc
+    if not math.isfinite(number) or (positive and number <= 0):
+        qualifier = "finite and positive" if positive else "finite"
+        raise ValueError(f"{label} must be {qualifier}")
+    return number
+
+def _validate_candle_for_exit(candle):
+    if not isinstance(candle, (list, tuple)) or len(candle) < 6:
+        raise ValueError("Malformed 5m candle")
+    open_price, high, low, close, _ = (
+        _finite_float(value, "5m OHLCV value") for value in candle[1:6]
+    )
+    if close <= 0 or min(open_price, high, low) <= 0 or high < low:
+        raise ValueError("Invalid 5m OHLCV values")
+    return open_price, high, low, close
+
 def fetch_closed_candles(symbol=SYMBOL, interval="5m", limit=300, now_ms=None):
     """Fetch public OHLCV and discard any candle that has not closed."""
     if DATA_PROVIDER == "kraken" and symbol.upper() != "BTCUSDT":
@@ -83,9 +105,7 @@ def fetch_mark_price(symbol=SYMBOL):
     else:
         payload = _request_json(f"/api/v3/ticker/price?symbol={symbol}")
         price = float(payload["price"])
-    if price <= 0:
-        raise ValueError("Exchange returned a non-positive mark price")
-    return price
+    return _finite_float(price, "Exchange mark price", positive=True)
 
 def default_state():
     return {
@@ -107,20 +127,20 @@ def load_state(path=STATE_PATH):
     required = {"schema_version", "symbol", "cash", "position", "day",
                 "day_start_equity", "daily_locked", "realized_pnl", "trade_count",
                 "last_candle_time"}
-    if not required.issubset(state) or state["schema_version"] != 1:
+    if not isinstance(state, dict) or not required.issubset(state) or state["schema_version"] != 1:
         raise ValueError("Paper state file is invalid; refusing to reset account state")
     if state["symbol"] != SYMBOL:
         raise ValueError("Paper state symbol mismatch; refusing to use another account")
     numeric_fields = ("cash", "day_start_equity", "realized_pnl")
     for field in numeric_fields:
-        try:
-            value = float(state[field])
-        except (TypeError, ValueError):
-            raise ValueError(f"Paper state {field} is invalid")
-        if not math.isfinite(value):
-            raise ValueError(f"Paper state {field} must be finite")
-    if float(state["cash"]) < 0 or float(state["day_start_equity"]) <= 0:
+        state[field] = _finite_float(state[field], f"Paper state {field}")
+    if state["cash"] < 0 or state["day_start_equity"] <= 0:
         raise ValueError("Paper state cash/equity is outside valid bounds")
+    for optional_field in ("last_candle_close", "last_mark"):
+        if state.get(optional_field) is not None:
+            state[optional_field] = _finite_float(
+                state[optional_field], f"Paper state {optional_field}", positive=True
+            )
     state.setdefault("day_entry_count", 0)
     state.setdefault("first_trade_net_pnl", None)
     state.setdefault("daily_entry_count", state.get("day_entry_count", 0))
@@ -140,22 +160,20 @@ def load_state(path=STATE_PATH):
     if not isinstance(attempts, int) or not 0 <= attempts <= 2:
         raise ValueError("Paper state daily entry count must be between zero and two")
     first_pnl = state["first_trade_net_pnl"]
-    if first_pnl is not None and not math.isfinite(float(first_pnl)):
-        raise ValueError("Paper state first-trade PnL must be finite")
-    if attempts == 2 and (first_pnl is None or float(first_pnl) >= 0):
+    if first_pnl is not None:
+        state["first_trade_net_pnl"] = _finite_float(first_pnl, "Paper state first-trade PnL")
+        first_pnl = state["first_trade_net_pnl"]
+    if attempts == 2 and (first_pnl is None or first_pnl >= 0):
         raise ValueError("Second daily entry requires a first-trade net loss")
     position = state["position"]
     if position is not None:
         required_position = {"qty", "entry_fill", "entry_cost", "stop", "target", "opened_at"}
         if not isinstance(position, dict) or not required_position.issubset(position):
             raise ValueError("Paper position state is incomplete")
-        try:
-            qty, entry, cost, stop, target = (float(position[k]) for k in
-                                               ("qty", "entry_fill", "entry_cost", "stop", "target"))
-        except (TypeError, ValueError):
-            raise ValueError("Paper position contains invalid numeric values")
-        if not all(math.isfinite(x) for x in (qty, entry, cost, stop, target)):
-            raise ValueError("Paper position values must be finite")
+        for key in ("qty", "entry_fill", "entry_cost", "stop", "target"):
+            position[key] = _finite_float(position[key], f"Paper position {key}")
+        qty, entry, cost, stop, target = (position[k] for k in
+                                           ("qty", "entry_fill", "entry_cost", "stop", "target"))
         if qty <= 0 or entry <= 0 or cost <= 0 or not stop < entry < target:
             raise ValueError("Paper position violates quantity/price invariants")
     return state
@@ -207,22 +225,30 @@ def process_closed_candle(state, hourly, fifteen, five, mark_price,
     """Idempotent closed-5m state transition; simulated fills only."""
     if not five:
         raise ValueError("No closed 5m candles available")
+    mark_price = _finite_float(mark_price, "Mark price", positive=True)
     candle = five[-1]
+    candle_open, high, low, close = _validate_candle_for_exit(candle)
     candle_time = int(candle[0])
     if state.get("last_candle_time") == candle_time:
         return {"event": "DUPLICATE_CANDLE_IGNORED"}
     if state.get("last_candle_time") is not None and candle_time < int(state["last_candle_time"]):
         raise ValueError("Received stale candle older than persisted state")
-    close = float(candle[4])
     candle_close_time = candle_time + 300_000
     day = pakistan_day(candle_close_time)
     state["day_entry_count"] = int(state.get("daily_entry_count", state.get("day_entry_count", 0)))
     state["daily_entry_count"] = state["day_entry_count"]
+    day_end_event = None
 
-    # At Pakistan midnight, close at the previous session's last stored 5m close.
+    # Liquidate at the last completed candle belonging to the prior PKT day, even
+    # if a delayed scan's latest candle has already crossed into the new day.
     if state.get("day") is not None and day != state["day"]:
         if state.get("position"):
-            _close_position(state, float(state.get("last_candle_close", close)), "pkt_day_end")
+            prior_day_candles = [
+                row for row in five
+                if pakistan_day(int(row[0])) == state["day"]
+            ]
+            exit_price = float(prior_day_candles[-1][4]) if prior_day_candles else close
+            day_end_event = _close_position(state, exit_price, "pkt_day_end")
         state["day"] = day
         state["day_start_equity"] = equity(state, close)
         state["daily_locked"] = False
@@ -246,11 +272,16 @@ def process_closed_candle(state, hourly, fifteen, five, mark_price,
 
     position = state.get("position")
     if position:
-        low, high = float(candle[3]), float(candle[2])
         stop_hit = low <= position["stop"]
         target_hit = high >= position["target"]
-        if stop_hit:  # conservative if both are touched in one candle
-            return _close_position(state, min(position["stop"], close), "stop_loss")
+        # Match the backtester: respect opening gaps beyond a level, otherwise
+        # fill at the protective level. Stop wins if both are touched intrabar.
+        if candle_open <= position["stop"]:
+            return _close_position(state, candle_open, "stop_loss")
+        if candle_open >= position["target"]:
+            return _close_position(state, candle_open, "take_profit")
+        if stop_hit:
+            return _close_position(state, position["stop"], "stop_loss")
         if target_hit:
             return _close_position(state, position["target"], "take_profit")
         decision = evaluate_day_setup(hourly, fifteen, five)
@@ -293,6 +324,9 @@ def process_closed_candle(state, hourly, fifteen, five, mark_price,
                 return {"event": "PAPER_BUY", "fill": round(entry_fill, 8),
                         "qty": round(qty, 8), "stop": round(stop, 8),
                         "target": round(target, 8), "fee": round(entry_fee, 8)}
+    if day_end_event is not None:
+        state["last_event"] = day_end_event["event"]
+        return day_end_event
     state["last_event"] = "KILL_SWITCH_ENTRIES_DISABLED" if not allow_entries else (
         "DAILY_LOSS_LOCK" if state["daily_locked"] else
         ("DAILY_TRADE_LIMIT_REACHED" if state.get("daily_trade_stop", False) or
