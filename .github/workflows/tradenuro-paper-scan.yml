@@ -59,8 +59,13 @@ jobs:
               "day_start_equity", "daily_locked", "realized_pnl",
               "trade_count", "last_candle_time"
           }
-          if not required.issubset(state) or state["schema_version"] != 1:
+          if not required.issubset(state) or state["schema_version"] not in {1, 2}:
               raise SystemExit("Invalid durable state; refusing to start or reset the paper account")
+          if state["schema_version"] == 2:
+              from tradenuro.paper_execution import PaperExecution
+              if "execution_engine" not in state:
+                  raise SystemExit("Execution ledger missing; refusing to start")
+              PaperExecution.from_state(state["execution_engine"])
           if state["symbol"] != "BTCUSDT":
               raise SystemExit("Durable state symbol mismatch; refusing to trade")
           if float(state["cash"]) < 0:
