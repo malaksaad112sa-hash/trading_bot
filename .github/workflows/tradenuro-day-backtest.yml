@@ -12,7 +12,11 @@ on:
     paths:
       - "tradenuro/day_backtest.py"
       - "tradenuro/day_strategy.py"
+      - "tradenuro/day_paper_service.py"
+      - "tradenuro/paper_execution.py"
       - "tests/test_day_backtest.py"
+      - "tests/test_day_paper_service.py"
+      - "tests/test_paper_execution.py"
       - ".github/workflows/tradenuro-day-backtest.yml"
 
 jobs:
