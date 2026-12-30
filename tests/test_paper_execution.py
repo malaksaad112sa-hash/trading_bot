@@ -24,6 +24,12 @@ class PaperExecutionTests(unittest.TestCase):
         self.assertEqual(result["event"], "DUPLICATE_FILL_IGNORED")
         self.assertAlmostEqual(self.engine.position.quantity, 1.0)
 
+    def test_invalid_entry_fill_does_not_create_empty_position(self):
+        self.engine.submit_entry("entry-1", 1.0, 90.0, 120.0)
+        with self.assertRaisesRegex(ValueError, "between stop and target"):
+            self.engine.apply_fill("entry-1", "bad-price", 1.0, 130.0)
+        self.assertIsNone(self.engine.position)
+
     def test_overfill_is_rejected_without_mutating_state(self):
         self.engine.submit_entry("entry-1", 1.0, 90.0, 120.0)
         with self.assertRaisesRegex(ValueError, "exceeds order"):
