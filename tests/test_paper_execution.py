@@ -80,5 +80,49 @@ class PaperExecutionTests(unittest.TestCase):
             self.engine.submit_exit("exit-without-position")
 
 
+    def test_execution_state_round_trip_preserves_partial_fill_and_deduplication(self):
+        self.engine.submit_entry("entry-1", 2.0, 90.0, 120.0, opened_at_ms=1000)
+        self.engine.apply_fill("entry-1", "fill-a", 0.5, 100.0)
+        restored = PaperExecution.from_state(self.engine.to_state())
+        self.assertAlmostEqual(restored.position.quantity, 0.5)
+        self.assertAlmostEqual(restored.position.average_entry_price, 100.0)
+        self.assertEqual(
+            restored.apply_fill("entry-1", "fill-a", 0.5, 100.0)["event"],
+            "DUPLICATE_FILL_IGNORED",
+        )
+        restored.apply_fill("entry-1", "fill-b", 1.5, 102.0)
+        self.assertAlmostEqual(restored.position.average_entry_price, 101.5)
+        self.assertEqual(restored.orders["entry-1"].status, "FILLED")
+
+    def test_execution_state_round_trip_preserves_partial_exit_pnl(self):
+        self.engine.submit_entry("entry-1", 2.0, 90.0, 120.0)
+        self.engine.apply_fill("entry-1", "entry-fill", 2.0, 100.0)
+        self.engine.submit_exit("exit-1", 1.0)
+        self.engine.apply_fill("exit-1", "exit-fill", 1.0, 110.0)
+        restored = PaperExecution.from_state(self.engine.to_state())
+        self.assertAlmostEqual(restored.position.quantity, 1.0)
+        self.assertAlmostEqual(restored.realized_pnl, 9.79)
+        restored.submit_exit("exit-2")
+        restored.apply_fill("exit-2", "exit-fill-2", 1.0, 105.0)
+        self.assertIsNone(restored.position)
+
+    def test_execution_state_corruption_fails_closed(self):
+        state = self.engine.to_state()
+        state["processed_event_ids"] = ["duplicate", "duplicate"]
+        with self.assertRaisesRegex(ValueError, "event IDs"):
+            PaperExecution.from_state(state)
+        state = self.engine.to_state()
+        state["fee_rate"] = float("nan")
+        with self.assertRaises(ValueError):
+            PaperExecution.from_state(state)
+
+    def test_execution_state_rejects_inconsistent_order_status(self):
+        self.engine.submit_entry("entry-1", 1.0, 90.0, 120.0)
+        state = self.engine.to_state()
+        state["orders"]["entry-1"]["status"] = "FILLED"
+        with self.assertRaisesRegex(ValueError, "remaining quantity"):
+            PaperExecution.from_state(state)
+
+
 if __name__ == "__main__":
     unittest.main()
