@@ -317,6 +317,89 @@ def walk_forward_day_report(hourly, fifteen_minute, five_minute, starting_cash=1
     }
 
 
+
+def session_comparison_report(hourly, fifteen_minute, five_minute, starting_cash=100.0,
+                              train_fraction=0.70, minimum_train_trades=10):
+    """Compare all 24 PKT one-hour sessions on training data, then test one preselected session.
+
+    Session selection uses training data only. The final chronological holdout is run once
+    for the selected candidate, avoiding selection of the best of 24 holdout outcomes.
+    This is research evidence, not a production approval or proof of a durable edge.
+    """
+    if not 0.5 <= train_fraction <= 0.85:
+        raise ValueError("train_fraction must be between 0.50 and 0.85.")
+    if not isinstance(minimum_train_trades, int) or minimum_train_trades < 1:
+        raise ValueError("minimum_train_trades must be a positive integer.")
+    split = int(len(five_minute) * train_fraction)
+    cutoff = int(five_minute[split][0])
+    warmup_start = cutoff - 60 * 3_600_000
+    train5 = five_minute[:split]
+    test5 = [c for c in five_minute if int(c[0]) >= warmup_start]
+    if len(train5) < 100 or len(test5) < 100:
+        return {"available": False, "reason": "not_enough_candles_for_holdout",
+                "sessions": [], "selected_session_start_pk": None}
+
+    train_end = int(train5[-1][0]) + 300_000
+    train_h = [c for c in hourly if int(c[0]) + 3_600_000 <= train_end]
+    train_m15 = [c for c in fifteen_minute if int(c[0]) + 900_000 <= train_end]
+    sessions = []
+    for hour in range(24):
+        session = f"{hour:02d}:00"
+        result = run_day_backtest(train_h, train_m15, train5, starting_cash,
+                                  session_start_pk=session)
+        pf = result["profit_factor"]
+        eligible = (
+            result["closed_trades"] >= minimum_train_trades
+            and isinstance(pf, (int, float)) and pf > 1.0
+            and result["net_return_pct"] > 0
+        )
+        sessions.append({
+            "session_start_pk": session,
+            "train_entries": result["entries"],
+            "train_closed_trades": result["closed_trades"],
+            "train_net_return_pct": result["net_return_pct"],
+            "train_max_drawdown_pct": result["max_drawdown_pct"],
+            "train_win_rate_pct": result["win_rate_pct"],
+            "train_profit_factor": pf,
+            "eligible_for_holdout": eligible,
+        })
+
+    eligible_sessions = [row for row in sessions if row["eligible_for_holdout"]]
+    selected = max(eligible_sessions, key=lambda row: row["train_net_return_pct"]) if eligible_sessions else None
+    holdout = None
+    if selected is not None:
+        test = run_day_backtest(hourly, fifteen_minute, test5, starting_cash,
+                                trade_start_at_ms=cutoff,
+                                session_start_pk=selected["session_start_pk"])
+        holdout = {
+            "net_return_pct": test["net_return_pct"],
+            "buy_hold_return_pct": test["buy_hold_return_pct"],
+            "max_drawdown_pct": test["max_drawdown_pct"],
+            "closed_trades": test["closed_trades"],
+            "win_rate_pct": test["win_rate_pct"],
+            "profit_factor": test["profit_factor"],
+            "warmup_5m_candles": test["warmup_candles_skipped"],
+        }
+    return {
+        "available": True,
+        "train_fraction": train_fraction,
+        "minimum_train_trades": minimum_train_trades,
+        "selection_rule": (
+            "Training only: positive net return, profit factor > 1.0, and at least "
+            f"{minimum_train_trades} closed trades; highest training net return wins."
+        ),
+        "selected_session_start_pk": selected["session_start_pk"] if selected else None,
+        "selected_session_holdout": holdout,
+        "sessions": sessions,
+        "interpretation": (
+            "All 24 sessions are compared on the first chronological training segment. "
+            "At most one session selected using training data is evaluated on the final "
+            "holdout. A single holdout result is not proof of robustness; repeat on a later "
+            "untouched period and require sustained paper execution before any live review."
+        ),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description="TradeNuro multi-timeframe day-trading paper research")
     parser.add_argument("--symbol", default="BTCUSDT")
@@ -332,6 +415,7 @@ def main():
     report = run_day_backtest(hourly, fifteen, five, args.cash,
                                session_start_pk=__import__("os").getenv("TRADENURO_SESSION_START_PK", "21:00"))
     report["walk_forward"] = walk_forward_day_report(hourly, fifteen, five, args.cash)
+    report["session_comparison"] = session_comparison_report(hourly, fifteen, five, args.cash)
     report.update({"symbol": args.symbol, "lookback_days": args.days,
                    "strategy": "1h trend + 15m breakout/pullback + 5m confirmation"})
     with open(args.output, "w", encoding="utf-8") as handle:
