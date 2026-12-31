@@ -1,6 +1,7 @@
 """Multi-timeframe intraday historical simulator. Paper research only; never places orders."""
 import argparse
 import json
+from collections import Counter
 from datetime import datetime, timezone
 
 from .session_rules import pakistan_day, session_window_open, entry_allowed
@@ -81,6 +82,9 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
     session_start_pk = session_start_pk or __import__("os").getenv("TRADENURO_SESSION_START_PK", "21:00")
     trades, equity_curve, entries = [], [], 0
     skipped_warmup = 0
+    signal_actions = Counter()
+    signal_reasons = Counter()
+    buy_gate_blocks = Counter()
     hourly_ptr = 0
     fifteen_ptr = 0
 
@@ -120,6 +124,8 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
         history5 = five_minute[max(0, i - 30):i]
         signal = evaluate_day_setup(history1h, history15, history5)
         action = signal.get("action", "HOLD")
+        signal_actions[action] += 1
+        signal_reasons[str(signal.get("reason", "unspecified"))] += 1
         session_open = session_window_open(
             datetime.fromtimestamp(signal_time / 1000, timezone.utc), session_start_pk
         )
@@ -152,6 +158,18 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
 
         # Do not close and reopen on the same bar. Signals execute only at next bar open.
         can_enter_today = entry_allowed(day_entry_count, first_trade_net_pnl)
+        if action == "BUY":
+            if position is not None or had_position_at_open:
+                buy_gate_blocks["position_already_open_or_just_closed"] += 1
+            elif locked:
+                buy_gate_blocks["daily_loss_lock"] += 1
+            elif not session_open:
+                buy_gate_blocks["outside_session"] += 1
+            elif not can_enter_today:
+                buy_gate_blocks["daily_entry_cap"] += 1
+            elif atr_value <= 0:
+                buy_gate_blocks["missing_or_invalid_atr"] += 1
+
         if (position is None and not had_position_at_open and not locked
                 and session_open and can_enter_today and action == "BUY" and atr_value > 0):
             stop = open_price - STOP_ATR_MULTIPLE * atr_value
@@ -231,6 +249,13 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
         "execution": "signal on closed 5m candle; next 5m open; stop-first; PKT end-of-day liquidation",
         "risk": "0.5% equity risk budget; 25% notional cap; 2% daily loss lock",
         "warmup_candles_skipped": skipped_warmup,
+        "diagnostics": {
+            "evaluated_signals": int(sum(signal_actions.values())),
+            "signal_actions": dict(sorted(signal_actions.items())),
+            "signal_reasons": dict(signal_reasons.most_common()),
+            "buy_gate_blocks": dict(buy_gate_blocks),
+            "entries_executed": entries,
+        },
         "session_window_pk": session_start_pk,
         "daily_attempt_rule": "up to 30 entries per PKT day; valid signals only; one-hour session and risk locks still apply",
         "day_timezone": "Asia/Karachi (PKT)",
