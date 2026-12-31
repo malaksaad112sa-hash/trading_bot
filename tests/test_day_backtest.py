@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from tradenuro.day_backtest import run_day_backtest, walk_forward_day_report
+from tradenuro.day_backtest import (run_day_backtest, walk_forward_day_report,\n                                    session_comparison_report)
 
 
 def series(n, interval, start=0, price=100.0):
@@ -73,6 +73,53 @@ class DayBacktestTests(unittest.TestCase):
             result = walk_forward_day_report(h, m15, m5)
         self.assertTrue(result["available"])
         self.assertIn("final 30%", result["interpretation"])
+
+
+    def test_session_comparison_selects_on_training_and_tests_only_one_holdout(self):
+        h, m15, m5 = self.inputs(days=6)
+        calls = []
+
+        def fake_backtest(hourly, fifteen, five, starting_cash=100.0,
+                          trade_start_at_ms=None, session_start_pk=None):
+            calls.append((session_start_pk, trade_start_at_ms))
+            if trade_start_at_ms is not None:
+                return {
+                    "net_return_pct": 1.2, "buy_hold_return_pct": -2.0,
+                    "max_drawdown_pct": 0.8, "closed_trades": 3,
+                    "win_rate_pct": 66.7, "profit_factor": 1.4,
+                    "warmup_candles_skipped": 720,
+                }
+            if session_start_pk == "03:00":
+                return {"entries": 12, "closed_trades": 12, "net_return_pct": 4.0,
+                        "max_drawdown_pct": 1.5, "win_rate_pct": 58.3,
+                        "profit_factor": 1.5}
+            return {"entries": 0, "closed_trades": 0, "net_return_pct": 0.0,
+                    "max_drawdown_pct": 0.0, "win_rate_pct": 0.0,
+                    "profit_factor": 0.0}
+
+        with patch("tradenuro.day_backtest.run_day_backtest", side_effect=fake_backtest):
+            result = session_comparison_report(h, m15, m5)
+
+        self.assertTrue(result["available"])
+        self.assertEqual(len(result["sessions"]), 24)
+        self.assertEqual(result["selected_session_start_pk"], "03:00")
+        self.assertEqual(result["selected_session_holdout"]["net_return_pct"], 1.2)
+        self.assertEqual(len(calls), 25)
+        self.assertEqual(sum(1 for _, cutoff in calls if cutoff is not None), 1)
+        self.assertFalse(any(cutoff is not None and session != "03:00"
+                             for session, cutoff in calls))
+
+    def test_session_comparison_does_not_select_thin_or_unprofitable_training_candidate(self):
+        h, m15, m5 = self.inputs(days=6)
+        with patch("tradenuro.day_backtest.run_day_backtest", return_value={
+            "entries": 3, "closed_trades": 3, "net_return_pct": 8.0,
+            "max_drawdown_pct": 1.0, "win_rate_pct": 100.0, "profit_factor": 2.0
+        }) as mocked:
+            result = session_comparison_report(h, m15, m5)
+        self.assertEqual(mocked.call_count, 24)
+        self.assertIsNone(result["selected_session_start_pk"])
+        self.assertIsNone(result["selected_session_holdout"])
+
 
 
 if __name__ == "__main__":
