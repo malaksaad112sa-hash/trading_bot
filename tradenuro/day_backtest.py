@@ -4,7 +4,7 @@ import json
 from collections import Counter
 from datetime import datetime, timezone
 
-from .session_rules import pakistan_day, session_window_open, entry_allowed
+from .session_rules import PKT, pakistan_day, session_window_open, entry_allowed
 
 from .backtest import FEE_RATE, SLIPPAGE_RATE, fetch_history
 from .day_strategy import evaluate_day_setup
@@ -85,6 +85,8 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
     signal_actions = Counter()
     signal_reasons = Counter()
     buy_gate_blocks = Counter()
+    buy_signal_hours_pk = Counter()
+    buy_signal_minutes_pk = []
     hourly_ptr = 0
     fifteen_ptr = 0
 
@@ -126,9 +128,13 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
         action = signal.get("action", "HOLD")
         signal_actions[action] += 1
         signal_reasons[str(signal.get("reason", "unspecified"))] += 1
+        signal_dt_pk = datetime.fromtimestamp(signal_time / 1000, timezone.utc).astimezone(PKT)
         session_open = session_window_open(
             datetime.fromtimestamp(signal_time / 1000, timezone.utc), session_start_pk
         )
+        if action == "BUY":
+            buy_signal_hours_pk[f"{signal_dt_pk.hour:02d}"] += 1
+            buy_signal_minutes_pk.append(signal_dt_pk.hour * 60 + signal_dt_pk.minute)
         atr_value = float(signal.get("atr") or 0.0)
 
         had_position_at_open = position is not None
@@ -233,6 +239,14 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
     buy_exit = _fill(float(five_minute[-1][4]), "sell")
     buy_hold_final = buy_qty * buy_exit * (1.0 - FEE_RATE)
 
+    one_hour_window_signal_counts = {
+        f"{hour:02d}:00": sum(
+            1 for minute in buy_signal_minutes_pk
+            if 0 <= (minute - hour * 60) % 1440 < 60
+        )
+        for hour in range(24)
+    }
+
     return {
         "candles_5m": len(five_minute), "candles_15m": len(fifteen_minute),
         "candles_1h": len(hourly), "entries": entries, "closed_trades": len(trades),
@@ -254,6 +268,8 @@ def run_day_backtest(hourly, fifteen_minute, five_minute, starting_cash=100.0,
             "signal_actions": dict(sorted(signal_actions.items())),
             "signal_reasons": dict(signal_reasons.most_common()),
             "buy_gate_blocks": dict(buy_gate_blocks),
+            "buy_signal_hours_pk": dict(sorted(buy_signal_hours_pk.items())),
+            "one_hour_window_signal_counts": one_hour_window_signal_counts,
             "entries_executed": entries,
         },
         "session_window_pk": session_start_pk,
