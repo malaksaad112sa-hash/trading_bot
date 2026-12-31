@@ -48,6 +48,11 @@ class DayBacktestTests(unittest.TestCase):
             result = run_day_backtest(h, m15, m5)
         self.assertGreater(result["entries"], 0)
         self.assertGreater(result["closed_trades"], 0)
+        self.assertEqual(len(result["diagnostics"]["one_hour_window_signal_counts"]), 24)
+        self.assertEqual(
+            sum(result["diagnostics"]["one_hour_window_signal_counts"].values()),
+            result["diagnostics"]["evaluated_signals"],
+        )
         # The simulator applies the same daily attempt cap as the paper service.
         self.assertLessEqual(result["max_entries_per_pkt_day"], 30)
         for count in result["daily_entry_counts"].values():
