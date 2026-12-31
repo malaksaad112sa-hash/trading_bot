@@ -1,7 +1,8 @@
 import unittest
 from unittest.mock import patch
 
-from tradenuro.day_backtest import (run_day_backtest, walk_forward_day_report,\n                                    session_comparison_report)
+from tradenuro.day_backtest import (run_day_backtest, walk_forward_day_report,
+                                    session_comparison_report)
 
 
 def series(n, interval, start=0, price=100.0):
